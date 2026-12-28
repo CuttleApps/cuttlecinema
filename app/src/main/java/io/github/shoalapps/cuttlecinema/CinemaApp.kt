@@ -1,0 +1,41 @@
+package io.github.shoalapps.cuttlecinema
+
+import android.app.Application
+import coil3.ImageLoader
+import coil3.SingletonImageLoader
+import coil3.network.okhttp.OkHttpNetworkFetcherFactory
+import coil3.request.crossfade
+import io.github.shoalapps.cuttlecinema.data.AddonClient
+import io.github.shoalapps.cuttlecinema.data.Catalogues
+import io.github.shoalapps.cuttlecinema.data.Store
+import io.github.shoalapps.cuttlecinema.player.PlayerModel
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import okhttp3.Cache
+import okhttp3.OkHttpClient
+import java.io.File
+
+class CinemaApp : Application(), SingletonImageLoader.Factory {
+    override fun onCreate() {
+        super.onCreate()
+        AppGraph.app = this
+    }
+
+    override fun newImageLoader(context: coil3.PlatformContext) = ImageLoader.Builder(context)
+        .components { add(OkHttpNetworkFetcherFactory(callFactory = { AppGraph.http })) }
+        .crossfade(true)
+        .build()
+}
+
+/** The few things there is one of. */
+object AppGraph {
+    lateinit var app: CinemaApp
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    val http by lazy { OkHttpClient() }
+    val store by lazy { Store(app, client) }
+    val client by lazy { AddonClient(http.newBuilder().cache(Cache(File(app.cacheDir, "addons"), 20L * 1024 * 1024)).build()) }
+    val catalogues by lazy { Catalogues(scope, store) }
+    /** Outlives the activity, so playback carries on in the background. */
+    val player by lazy { PlayerModel(app, scope, store) }
+}

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="icon_bg">#FFE9DDFF</color>
+    <color name="icon_shape">#FF7A55D6</color>
+    <color name="icon_glyph">#FFFFFFFF</color>
+    <!-- The cuttlefish on the launch screen, before the app has drawn anything. -->
+    <color name="splash_cuttle">#FF7A55D6</color>
+</resources>

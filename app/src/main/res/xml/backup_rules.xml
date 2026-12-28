@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <!-- Sources often hold a password or key, so they never go into a cloud backup. -->
+    <exclude domain="sharedpref" path="sources.xml" />
+</full-backup-content>

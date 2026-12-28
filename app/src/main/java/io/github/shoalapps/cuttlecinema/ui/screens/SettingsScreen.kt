@@ -1,0 +1,71 @@
+@file:OptIn(ExperimentalMaterial3Api::class)
+
+package io.github.shoalapps.cuttlecinema.ui.screens
+
+import android.os.Build
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import io.github.shoalapps.common.expressive.SettingsChoices
+import io.github.shoalapps.common.expressive.SettingsLink
+import io.github.shoalapps.common.expressive.SettingsToggle
+import io.github.shoalapps.common.expressive.settingsGroup
+import io.github.shoalapps.cuttlecinema.AppGraph
+import io.github.shoalapps.cuttlecinema.BuildConfig
+import io.github.shoalapps.cuttlecinema.ui.components.LocalBottomPadding
+import io.github.shoalapps.cuttlecinema.ui.components.listPadding
+import io.github.shoalapps.cuttlecinema.ui.components.openExternal
+import io.github.shoalapps.common.ui.LocalisedIcon as Icon
+import io.github.shoalapps.common.ui.LocalisedText as Text
+
+@Composable
+fun SettingsScreen(onBack: () -> Unit) {
+    val settings by AppGraph.store.settings.collectAsState()
+    val context = LocalContext.current
+    val update = AppGraph.store::updateSettings
+    Scaffold(
+        contentWindowInsets = WindowInsets(0),
+        topBar = {
+            TopAppBar(
+                title = { Text("Settings", fontWeight = FontWeight.Bold) },
+                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") } },
+            )
+        },
+    ) { pad ->
+        LazyColumn(Modifier.fillMaxSize().padding(top = pad.calculateTopPadding()), contentPadding = listPadding(LocalBottomPadding.current)) {
+            settingsGroup("Appearance") {
+                row { SettingsChoices("Theme", null, listOf("System", "Light", "Dark"), settings.theme, it) { i -> update { s -> s.copy(theme = i) } } }
+                if (Build.VERSION.SDK_INT >= 31) row {
+                    SettingsToggle("Colours from your wallpaper", "Off uses Cuttle Cinema's violet", settings.dynamicColor, it) { on -> update { s -> s.copy(dynamicColor = on) } }
+                }
+                row { SettingsToggle("Pitch black", "Black backgrounds in the dark theme", settings.pitchBlack, it) { on -> update { s -> s.copy(pitchBlack = on) } } }
+            }
+            settingsGroup("Player") {
+                row { SettingsToggle("Picture-in-picture", "Keep watching in a small window when you leave the app", settings.autoPip, it) { on -> update { s -> s.copy(autoPip = on) } } }
+                row { SettingsToggle("Play in the background", "Carry on with sound only when the app isn't on screen", settings.backgroundPlay, it) { on -> update { s -> s.copy(backgroundPlay = on) } } }
+                row { SettingsToggle("Swipe for brightness and volume", "In full screen: left side for brightness, right side for volume", settings.swipeGestures, it) { on -> update { s -> s.copy(swipeGestures = on) } } }
+                row {
+                    val steps = listOf(5, 10, 15, 30)
+                    SettingsChoices("Double tap to skip", null, steps.map { s -> "${s}s" }, steps.indexOf(settings.doubleTapSeconds), it) { i -> update { s -> s.copy(doubleTapSeconds = steps[i]) } }
+                }
+            }
+            settingsGroup("About") {
+                row { SettingsLink("Version ${BuildConfig.VERSION_NAME}", "One of the Cuttle Apps", it) { openExternal(context, "https://shoalapps.github.io") } }
+                row { SettingsLink("Player: mpv and FFmpeg", "Free software under the GNU GPL, as is this app", it) { openExternal(context, "https://github.com/jarnedemeulemeester/libmpv-android") } }
+            }
+        }
+    }
+}

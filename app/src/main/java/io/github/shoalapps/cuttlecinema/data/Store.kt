@@ -1,0 +1,104 @@
+package io.github.shoalapps.cuttlecinema.data
+
+import android.content.Context
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+
+@Serializable
+data class Settings(
+    /** 0 follows the phone, 1 is light, 2 is dark. */
+    val theme: Int = 0,
+    val dynamicColor: Boolean = true,
+    val pitchBlack: Boolean = false,
+    val autoPip: Boolean = true,
+    val backgroundPlay: Boolean = false,
+    val swipeGestures: Boolean = false,
+    val doubleTapSeconds: Int = 10,
+)
+
+/** A source as it's kept. [kind] is here for the kinds still to come. */
+@Serializable
+private data class SavedSource(val base: String, val manifest: String, val hidden: Set<String> = emptySet(), val kind: String = "addon")
+
+/** Everything the app remembers, on this phone. */
+class Store(context: Context, private val client: AddonClient) {
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    private val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+    /** Kept apart because sources can hold keys: this file is left out of cloud backups. */
+    private val sourcePrefs = context.getSharedPreferences("sources", Context.MODE_PRIVATE)
+
+    private var saved: List<SavedSource> = read(sourcePrefs.getString("sources", null)) ?: emptyList()
+
+    private val _settings = MutableStateFlow(read<Settings>(prefs.getString("settings", null)) ?: Settings())
+    val settings: StateFlow<Settings> = _settings
+    private val _sources = MutableStateFlow(entries())
+    /** In the order they were put in, which is the order of Home and of a title's versions. */
+    val sources: StateFlow<List<SourceEntry>> = _sources
+    // Kept with the sources: a title you're part way through notes which source it came from.
+    private val _watching = MutableStateFlow(read<List<Watching>>(sourcePrefs.getString("watching", null)) ?: emptyList())
+    /** Most recent first, one entry for each title. */
+    val watching: StateFlow<List<Watching>> = _watching
+
+    private inline fun <reified T> read(text: String?): T? = text?.let { runCatching { json.decodeFromString<T>(it) }.getOrNull() }
+
+    private fun entries() = saved.filter { it.kind == "addon" }.mapNotNull { s ->
+        runCatching { SourceEntry(AddonSource(AddonParser.manifest(s.base, s.manifest), client), s.hidden) }.getOrNull()
+    }
+
+    fun updateSettings(change: (Settings) -> Settings) {
+        _settings.value = change(_settings.value)
+        prefs.edit().putString("settings", json.encodeToString(_settings.value)).apply()
+    }
+
+    /** Adds an add-on at the end, or brings the one at the same address up to date. */
+    fun saveAddon(base: String, manifest: String) =
+        saveSources(if (saved.any { it.base == base }) saved.map { if (it.base == base) it.copy(manifest = manifest) else it } else saved + SavedSource(base, manifest))
+
+    fun removeSource(key: String) = saveSources(saved.filter { it.base != key })
+
+    fun reorderSources(keys: List<String>) = saveSources(saved.sortedBy { s -> keys.indexOf(s.base).let { if (it < 0) Int.MAX_VALUE else it } })
+
+    /** Moves a source [by] places. False when it's already at that end. */
+    fun moveSource(key: String, by: Int): Boolean {
+        val from = saved.indexOfFirst { it.base == key }
+        if (from < 0 || from + by !in saved.indices) return false
+        saveSources(saved.toMutableList().apply { add(from + by, removeAt(from)) })
+        return true
+    }
+
+    fun hideCategory(key: String, category: String, hidden: Boolean) =
+        saveSources(saved.map { if (it.base == key) it.copy(hidden = if (hidden) it.hidden + category else it.hidden - category) else it })
+
+    private fun saveSources(list: List<SavedSource>) {
+        saved = list
+        sourcePrefs.edit().putString("sources", json.encodeToString(saved)).apply()
+        _sources.value = entries()
+    }
+
+    fun position(title: Title, episodeKey: String?): Watching? =
+        _watching.value.firstOrNull { it.title.sameAs(title) && it.episodeKey == episodeKey }
+
+    fun watched(entry: Watching) = saveWatching(WatchList.update(_watching.value, entry))
+    fun forget(title: Title) = saveWatching(_watching.value.filterNot { it.title.sameAs(title) })
+
+    private fun saveWatching(list: List<Watching>) {
+        _watching.value = list
+        sourcePrefs.edit().putString("watching", json.encodeToString(list)).apply()
+    }
+}
+
+object WatchList {
+    private const val KEEP = 50
+
+    /** Nothing is kept from the first few seconds, and a finished video leaves the list. */
+    fun update(list: List<Watching>, entry: Watching): List<Watching> {
+        if (entry.durationMs <= 0 || entry.positionMs < 10_000) return list
+        val others = list.filterNot { it.title.sameAs(entry.title) }
+        return if (finished(entry.positionMs, entry.durationMs)) others else (listOf(entry) + others).take(KEEP)
+    }
+
+    /** The last few minutes are credits, up to a twentieth of the running time. */
+    fun finished(positionMs: Long, durationMs: Long) = durationMs > 0 && positionMs >= durationMs * 95 / 100
+}

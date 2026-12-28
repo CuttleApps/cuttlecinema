@@ -1,0 +1,237 @@
+package io.github.shoalapps.cuttlecinema
+
+import android.graphics.Bitmap
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
+import java.util.concurrent.TimeUnit
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import okio.Buffer
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/** Two add-ons on this phone, one of them slow and partly broken, used the way a person would. */
+@OptIn(ExperimentalTestApi::class)
+@RunWith(AndroidJUnit4::class)
+class WatchTest {
+    @get:Rule val compose = createAndroidComposeRule<MainActivity>()
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val film = instrumentation.context.assets.open("film.mkv").readBytes()
+    private val server = MockWebServer()
+    private val player get() = AppGraph.player
+
+    private fun json(text: String) = MockResponse().setHeader("Content-Type", "application/json").setBody(text)
+
+    private fun video(request: RecordedRequest): MockResponse {
+        val from = request.getHeader("Range")?.substringAfter("bytes=")?.substringBefore('-')?.toIntOrNull() ?: 0
+        val part = Buffer().write(film, from, film.size - from)
+        return MockResponse().setResponseCode(if (request.getHeader("Range") != null) 206 else 200)
+            .setHeader("Content-Type", "video/x-matroska").setHeader("Accept-Ranges", "bytes")
+            .setHeader("Content-Range", "bytes $from-${film.size - 1}/${film.size}").setBody(part)
+    }
+
+    @Before fun start() {
+        val answers = mapOf(
+            "/alpha/manifest.json" to """{"id":"alpha","name":"Alpha","version":"1.0.0","description":"A test add-on","types":["movie","series"],"idPrefixes":["tt"],"resources":["catalog","meta","stream"],
+                "catalogs":[{"type":"movie","id":"films","name":"Popular","extra":[{"name":"search"}]},{"type":"series","id":"shows","name":"New shows"}]}""",
+            "/alpha/catalog/movie/films.json" to """{"metas":[{"id":"tt1","type":"movie","name":"The Long Tide","releaseInfo":"1968"},{"id":"tt2","type":"movie","name":"Low Water","releaseInfo":"1971"}]}""",
+            "/alpha/catalog/movie/films/search=tide.json" to """{"metas":[{"id":"tt1","type":"movie","name":"The Long Tide"}]}""",
+            "/alpha/catalog/series/shows.json" to """{"metas":[{"id":"tt9","type":"series","name":"Harbour Lights","releaseInfo":"2024-"}]}""",
+            "/alpha/meta/movie/tt1.json" to """{"meta":{"id":"tt1","type":"movie","name":"The Long Tide","releaseInfo":"1968","runtime":"97 min","imdbRating":"7.9","description":"A lighthouse keeper counts the ships that never arrive.","genres":["Drama","Mystery"],"cast":["Ann Other"],"director":["A. N. Example"]}}""",
+            "/alpha/meta/series/tt9.json" to """{"meta":{"id":"tt9","type":"series","name":"Harbour Lights","description":"Night shifts on the quay.","videos":[{"id":"tt9:1:1","season":1,"episode":1,"title":"Moorings"},{"id":"tt9:1:2","season":1,"episode":2,"title":"Slack Tide"}]}}""",
+            "/alpha/stream/movie/tt1.json" to """{"streams":[{"name":"360p","description":"HEVC 10-bit, Dolby Digital Plus 5.1","url":"${server.url("/film.mkv")}"},{"name":"Torrent","infoHash":"00"}]}""",
+            "/alpha/stream/series/tt9%3A1%3A2.json" to """{"streams":[{"name":"Episode two","url":"${server.url("/film.mkv")}"}]}""",
+            "/beta/manifest.json" to """{"id":"beta","name":"Beta","version":"2.0.0","description":"","types":["movie"],"resources":["catalog","meta",{"name":"stream","types":["movie"],"idPrefixes":["lib:"]}],
+                "catalogs":[{"type":"movie","id":"slow","name":"Slow shelf"},{"type":"movie","id":"broken","name":"Broken shelf"},{"type":"movie","id":"find","name":"Find","extra":[{"name":"search","isRequired":true}]}]}""",
+            "/beta/catalog/movie/find/search=tide.json" to """{"metas":[{"id":"lib:1","imdb_id":"tt1","type":"movie","name":"Long Tide, The"}]}""",
+            "/beta/meta/movie/tt1.json" to """{"meta":{"id":"lib:1","imdb_id":"tt1","type":"movie","name":"Long Tide, The"}}""",
+            "/beta/stream/movie/lib%3A1.json" to """{"streams":[{"name":"Beta's copy","url":"${server.url("/film.mkv")}"}]}""",
+        )
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path == "/film.mkv" -> video(request)
+                    path == "/beta/catalog/movie/slow.json" -> json("""{"metas":[]}""").setHeadersDelay(30, TimeUnit.SECONDS)
+                    path in answers -> json(answers.getValue(path))
+                    else -> MockResponse().setResponseCode(if ("broken" in path) 500 else 404)
+                }
+            }
+        }
+        instrumentation.uiAutomation.grantRuntimePermission(instrumentation.targetContext.packageName, "android.permission.POST_NOTIFICATIONS")
+    }
+
+    @After fun stop() {
+        instrumentation.runOnMainSync {
+            player.close()
+            AppGraph.store.sources.value.forEach { AppGraph.store.removeSource(it.source.key) }
+            AppGraph.store.watching.value.forEach { AppGraph.store.forget(it.title) }
+        }
+        // It complains about the answer it is still holding back.
+        runCatching { server.shutdown() }
+    }
+
+    private fun shot(name: String) {
+        compose.waitForIdle()
+        Thread.sleep(700)
+        val file = File(instrumentation.targetContext.getExternalFilesDir(null), "$name.png")
+        instrumentation.uiAutomation.takeScreenshot()?.let { b -> file.outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 90, it) } }
+    }
+
+    /** The test film is all bright colours, so a black screen doesn't pass for a picture. */
+    private fun waitForPicture(what: String) {
+        val until = System.currentTimeMillis() + 15_000
+        while (System.currentTimeMillis() < until) {
+            compose.waitForIdle()
+            val area = compose.onAllNodesWithTag("video-surface", useUnmergedTree = true).onFirst().fetchSemanticsNode().let { it.positionOnScreen to it.size }
+            val screen = instrumentation.uiAutomation.takeScreenshot()?.copy(Bitmap.Config.ARGB_8888, false)
+            if (screen != null) {
+                val colours = (1..19).flatMap { x -> (1..19).map { y -> area.first.x + area.second.width * x / 20f to area.first.y + area.second.height * y / 20f } }
+                    .filter { (x, y) -> x.toInt() in 0 until screen.width && y.toInt() in 0 until screen.height }
+                    .count { (x, y) -> FloatArray(3).also { android.graphics.Color.colorToHSV(screen.getPixel(x.toInt(), y.toInt()), it) }.let { it[1] > 0.6f && it[2] > 0.4f } }
+                if (colours > 80) return
+            }
+            Thread.sleep(300)
+        }
+        shot("no-picture")
+        throw AssertionError("No picture: $what")
+    }
+
+    private fun waitFor(text: String) = compose.waitUntilAtLeastOneExists(hasText(text, substring = true), 10_000)
+
+    private fun add(name: String) {
+        compose.onNodeWithTag("addon-link").performTextInput(server.url("/$name/manifest.json").toString())
+        compose.onNodeWithTag("addon-link").performImeAction()
+        compose.waitUntilAtLeastOneExists(hasTestTag("addon-confirm"), 10_000)
+        compose.onNodeWithTag("addon-confirm").performClick()
+        compose.waitUntil(5_000) { AppGraph.store.sources.value.any { it.source.name.equals(name, true) } }
+    }
+
+    private fun addBoth() {
+        waitFor("Bring your own films")
+        shot("1-empty")
+        compose.onNodeWithText("Add a source").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("addon-link"), 5_000)
+        // The slow one first, so that it would hold things up if it could.
+        add("beta")
+        add("alpha")
+        shot("2-sources")
+        compose.onNodeWithText("Home").performClick()
+        waitFor("Slow shelf")
+    }
+
+    @Test fun aSlowSourceDoesNotHoldUpTheRestAndTheSameFilmIsMerged() {
+        addBoth()
+        compose.onNodeWithTag("shelves").performScrollToNode(hasText("New shows"))
+        waitFor("Harbour Lights")
+        compose.onNodeWithTag("shelves").performScrollToNode(hasTestTag("source-chips"))
+        shot("3-home")
+        // A chip narrows Home to one source.
+        compose.onNodeWithTag("shelves").performScrollToNode(hasTestTag("source-chips"))
+        compose.onAllNodesWithText("Alpha").onFirst().performClick()
+        compose.onAllNodesWithText("Slow shelf").assertCountEquals(0)
+        waitFor("The Long Tide")
+        compose.onNodeWithText("The Long Tide").performClick()
+        waitFor("A lighthouse keeper")
+        compose.onNodeWithTag("details").performScrollToNode(hasText("The Long Tide"))
+        // Alpha knows the film as tt1 and Beta as lib:1, which only its details say.
+        waitFor("Beta's copy")
+        waitFor("360p")
+        waitFor("1 torrent")
+        shot("4-film")
+        compose.onNodeWithText("A lighthouse keeper", substring = true).performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("description-panel"), 5_000)
+        waitFor("Directed by")
+        shot("5-description")
+        compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+
+        compose.onNodeWithText("360p").performClick()
+        compose.waitUntil(30_000) { player.firstFrame && player.positionMs >= 3_000 }
+        assertEquals(null, player.error)
+        assertTrue(player.tracks.toString(), player.tracks.any { "Dolby Digital Plus 5.1" in it.label && it.selected })
+        assertTrue("${player.durationMs}", player.durationMs in 39_000..41_000)
+        waitForPicture("on the page")
+        shot("6-playing")
+
+        // Changing version carries on from the same place, and so does coming back later.
+        instrumentation.runOnMainSync { player.seekTo(20_000) }
+        compose.waitUntil(15_000) { player.positionMs >= 21_000 && !player.buffering }
+        compose.onNodeWithTag("details").performScrollToNode(hasText("Beta's copy"))
+        compose.onNodeWithText("Beta's copy").performClick()
+        compose.waitUntil(20_000) { player.firstFrame && player.playing?.name == "Beta's copy" && player.positionMs >= 21_000 }
+        instrumentation.uiAutomation.executeShellCommand("settings put secure immersive_mode_confirmations confirmed").close()
+        instrumentation.runOnMainSync { player.fullscreen = true; player.player.selectSubtitles(1) }
+        waitForPicture("full screen")
+        shot("7-fullscreen")
+        instrumentation.runOnMainSync { player.pause(); player.collapse() }
+        compose.waitUntil(30_000) { player.expand.value == 0f }
+        waitForPicture("mini player")
+        // Alpha is still picked. What you're part way through is under All, first.
+        compose.onNodeWithTag("shelves").performScrollToNode(hasTestTag("source-chips"))
+        compose.onNodeWithText("All").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("carry-on"), 10_000)
+        shot("8-carry-on")
+        instrumentation.runOnMainSync { player.close() }
+        assertTrue(AppGraph.store.watching.value.single().positionMs >= 20_000)
+    }
+
+    @Test fun searchMergesEverySource() {
+        addBoth()
+        compose.onNode(androidx.compose.ui.test.hasContentDescription("Search")).performClick()
+        compose.onNodeWithTag("search-field").performTextInput("tide")
+        compose.onNodeWithTag("search-field").performImeAction()
+        compose.waitUntil(10_000) { compose.onAllNodesWithText("Tide", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        Thread.sleep(1_000)
+        shot("9-search")
+        // The two sources call it "The Long Tide" and "Long Tide, The". It shows once.
+        compose.onAllNodesWithText("Long Tide", substring = true).assertCountEquals(1)
+    }
+
+    @Test fun anEpisodeCanBeChosenAndSourcesReorderedAndHidden() {
+        addBoth()
+        compose.onNodeWithTag("shelves").performScrollToNode(hasText("New shows"))
+        waitFor("Harbour Lights")
+        compose.onNodeWithText("Harbour Lights").performClick()
+        waitFor("Slack Tide")
+        compose.onNodeWithText("Slack Tide").performClick()
+        waitFor("Episode two")
+        shot("10-show")
+        instrumentation.runOnMainSync { player.close() }
+
+        val (beta, alpha) = AppGraph.store.sources.value.map { it.source }
+        instrumentation.runOnMainSync {
+            AppGraph.store.moveSource(alpha.key, -1)
+            AppGraph.store.hideCategory(alpha.key, "series|shows", true)
+        }
+        assertEquals(listOf(alpha.key, beta.key), AppGraph.store.sources.value.map { it.source.key })
+        compose.waitForIdle()
+        compose.onAllNodesWithText("New shows").assertCountEquals(0)
+        compose.onNodeWithText("Sources").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("source-row"), 5_000)
+        compose.onAllNodesWithTag("source-row").onFirst().performClick()
+        waitFor("Categories on Home")
+        shot("11-source")
+    }
+}

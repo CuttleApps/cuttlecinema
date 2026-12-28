@@ -1,0 +1,367 @@
+package io.github.shoalapps.cuttlecinema.player
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.SurfaceTexture
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
+import android.util.Base64
+import android.view.Surface
+import android.view.TextureView
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import dev.jdtech.mpv.MPVLib
+import java.io.File
+import java.security.KeyStore
+
+/**
+ * mpv, set up for Android. Everything here belongs to the main thread; mpv reports from its own,
+ * and those reports are posted across.
+ *
+ * mpv was picked over CuttleTube's Media3 player because films come in far more formats than
+ * YouTube does. FFmpeg's decoders are built in, so sound and picture formats a phone lacks still
+ * play, and there are no codecs to download.
+ */
+class MpvEngine(private val context: Context, private val events: Events) : MPVLib.EventObserver {
+    interface Events {
+        /** Something the lock screen and notification show has changed. */
+        fun onChanged()
+        fun onEnded()
+    }
+
+    var paused by mutableStateOf(true); private set
+    /** A file is open, so there is something to pause and seek. */
+    var loaded by mutableStateOf(false); private set
+    var opening by mutableStateOf(false); private set
+    private var stalled by mutableStateOf(false)
+    private var seeking by mutableStateOf(false)
+    val buffering get() = opening || (loaded && (stalled || seeking))
+    val isPlaying get() = loaded && !paused
+    /** The first picture has been drawn. */
+    var firstFrame by mutableStateOf(false); private set
+    /** mpv has reached the film's own pictures. Before that it draws an empty window. */
+    private var drawing = false
+    var positionMs by mutableLongStateOf(0L); private set
+    var durationMs by mutableLongStateOf(0L); private set
+    var bufferedMs by mutableLongStateOf(0L); private set
+    var speed by mutableFloatStateOf(1f); private set
+    var tracks by mutableStateOf<List<Track>>(emptyList()); private set
+    var error by mutableStateOf<String?>(null); private set
+
+    private val main = Handler(Looper.getMainLooper())
+    private val mpv = checkNotNull(MPVLib.create(context)) { "mpv didn't start" }
+    private val audio = context.getSystemService(AudioManager::class.java)
+    private val wake = context.getSystemService(PowerManager::class.java)
+        .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "CuttleCinema:playback").apply { setReferenceCounted(false) }
+
+    init {
+        val home = File(context.filesDir, "mpv").apply { mkdirs() }
+        prepareFont(home)
+        option("config", "yes")
+        option("config-dir", home.path)
+        option("load-scripts", "no")
+        option("ytdl", "no")
+        // Nothing to draw on yet. A file opened before there is would otherwise lose its picture for good.
+        option("vo", "null")
+        option("gpu-context", "android")
+        option("opengl-es", "yes")
+        // The phone's own decoders first, for the battery; FFmpeg's for anything they can't do.
+        option("hwdec", "mediacodec,mediacodec-copy")
+        option("hwdec-codecs", "h264,hevc,mpeg4,mpeg2video,vp8,vp9,av1")
+        option("ao", "audiotrack,opensles")
+        option("force-window", "no")
+        option("idle", "yes")
+        option("keep-open", "no")
+        option("save-position-on-quit", "no")
+        option("cache", "yes")
+        option("demuxer-max-bytes", "${64 * 1024 * 1024}")
+        option("demuxer-max-back-bytes", "${32 * 1024 * 1024}")
+        certificates(home)?.let {
+            option("tls-ca-file", it.path)
+            option("tls-verify", "yes")
+        }
+        mpv.init()
+        mpv.addObserver(this)
+        mpv.observeProperty("pause", MPVLib.MpvFormat.MPV_FORMAT_FLAG)
+        mpv.observeProperty("paused-for-cache", MPVLib.MpvFormat.MPV_FORMAT_FLAG)
+        mpv.observeProperty("seeking", MPVLib.MpvFormat.MPV_FORMAT_FLAG)
+        mpv.observeProperty("time-pos", MPVLib.MpvFormat.MPV_FORMAT_INT64)
+        mpv.observeProperty("duration", MPVLib.MpvFormat.MPV_FORMAT_DOUBLE)
+        mpv.observeProperty("demuxer-cache-time", MPVLib.MpvFormat.MPV_FORMAT_INT64)
+        mpv.observeProperty("speed", MPVLib.MpvFormat.MPV_FORMAT_DOUBLE)
+        mpv.observeProperty("track-list", MPVLib.MpvFormat.MPV_FORMAT_NONE)
+    }
+
+    private fun option(name: String, value: String) { mpv.setOptionString(name, value) }
+
+    /** mpv has no fonts of its own, and shows no subtitles without one. */
+    private fun prepareFont(home: File) {
+        val font = File(home, "subfont.ttf")
+        if (font.exists()) return
+        listOf("Roboto-Regular.ttf", "NotoSans-Regular.ttf", "DroidSans.ttf").map { File("/system/fonts", it) }
+            .firstOrNull { it.canRead() }?.let { runCatching { it.copyTo(font, overwrite = true) } }
+    }
+
+    /** The phone's list of trusted certificates, written out for mpv, which can't read Android's. */
+    private fun certificates(home: File): File? = runCatching {
+        val store = KeyStore.getInstance("AndroidCAStore").apply { load(null) }
+        val file = File(home, "cacert.pem")
+        file.bufferedWriter().use { out ->
+            store.aliases().asSequence().filter { it.startsWith("system:") }.forEach { alias ->
+                out.write("-----BEGIN CERTIFICATE-----\n")
+                out.write(Base64.encodeToString(store.getCertificate(alias).encoded, Base64.DEFAULT))
+                out.write("-----END CERTIFICATE-----\n")
+            }
+        }
+        file
+    }.getOrNull()
+
+    // ---------------- Playing ----------------
+
+    fun play(url: String, headers: Map<String, String>, startMs: Long) {
+        // The player only opens web addresses, whatever an add-on sends.
+        require(url.startsWith("https://", true) || url.startsWith("http://", true))
+        error = null
+        opening = true
+        loaded = false
+        firstFrame = false
+        drawing = false
+        stalled = false
+        seeking = false
+        tracks = emptyList()
+        positionMs = startMs
+        durationMs = 0
+        bufferedMs = 0
+        mpv.command(arrayOf("change-list", "http-header-fields", "clr", ""))
+        val agent = headers.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value
+        mpv.setPropertyString("user-agent", agent ?: "CuttleCinema")
+        headers.filterKeys { !it.equals("User-Agent", true) }.forEach { (k, v) ->
+            mpv.command(arrayOf("change-list", "http-header-fields", "append", "$k: $v"))
+        }
+        // Subtitles chosen for the last thing would otherwise carry over to this one.
+        mpv.setPropertyString("sid", "auto")
+        mpv.setPropertyString("aid", "auto")
+        mpv.command(arrayOf("loadfile", url, "replace", "-1", "start=${startMs / 1000.0}"))
+        resume()
+    }
+
+    fun resume() {
+        if (!takeFocus()) return pause()
+        mpv.setPropertyBoolean("pause", false)
+        paused = false
+        changed()
+    }
+
+    fun pause() {
+        waitingForFocus = false
+        mpv.setPropertyBoolean("pause", true)
+        paused = true
+        changed()
+    }
+
+    fun stop() {
+        mpv.command(arrayOf("stop"))
+        leaveFocus()
+        opening = false
+        loaded = false
+        firstFrame = false
+        paused = true
+        tracks = emptyList()
+        error = null
+        changed()
+    }
+
+    /** [exact] lands on the very moment, which takes longer than the nearest whole picture. */
+    fun seekTo(ms: Long, exact: Boolean = false) {
+        if (!loaded) return
+        val to = ms.coerceIn(0, if (durationMs > 0) durationMs else Long.MAX_VALUE)
+        positionMs = to
+        mpv.command(arrayOf("seek", "${to / 1000.0}", if (exact) "absolute+exact" else "absolute"))
+        changed()
+    }
+
+    fun changeSpeed(value: Float) = mpv.setPropertyDouble("speed", value.toDouble())
+    fun selectAudio(id: Int) = mpv.setPropertyInt("aid", id)
+    fun selectSubtitles(id: Int?) { if (id == null) mpv.setPropertyString("sid", "no") else mpv.setPropertyInt("sid", id) }
+    fun addSubtitles(url: String, label: String) = mpv.command(arrayOf("sub-add", url, "select", label))
+
+    // ---------------- Sound shared with other apps ----------------
+
+    /** Paused by a call or another app, and to carry on afterwards. */
+    private var waitingForFocus = false
+    private var hasFocus = false
+    private val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+        .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MOVIE).build())
+        .setWillPauseWhenDucked(true)
+        .setOnAudioFocusChangeListener({ change ->
+            when (change) {
+                AudioManager.AUDIOFOCUS_GAIN -> if (waitingForFocus) { waitingForFocus = false; resume() }
+                AudioManager.AUDIOFOCUS_LOSS -> { pause(); leaveFocus() }
+                else -> if (!paused) { pause(); waitingForFocus = true }
+            }
+        }, main)
+        .build()
+
+    /** Headphones came out: don't carry on out loud. */
+    private val unplugged = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) = pause()
+    }
+
+    private fun takeFocus(): Boolean {
+        if (hasFocus) return true
+        hasFocus = audio.requestAudioFocus(focus) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        if (hasFocus) context.registerReceiver(unplugged, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
+        return hasFocus
+    }
+
+    private fun leaveFocus() {
+        if (!hasFocus) return
+        hasFocus = false
+        waitingForFocus = false
+        audio.abandonAudioFocusRequest(focus)
+        context.unregisterReceiver(unplugged)
+    }
+
+    // ---------------- Picture ----------------
+
+    private var view: TextureView? = null
+    private var surface: Surface? = null
+
+    /**
+     * Draws on [target]. A page and full screen each have their own view, and the new one can arrive
+     * before the old one has gone, so only the latest counts.
+     */
+    fun attach(target: TextureView) {
+        view = target
+        target.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+            override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
+                if (view === target) show(texture, width, height)
+            }
+            override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) {
+                if (view === target) resize(width, height)
+            }
+            override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
+                if (view === target) hide()
+                return true
+            }
+            override fun onSurfaceTextureUpdated(texture: SurfaceTexture) {
+                if (view === target && drawing && !firstFrame) firstFrame = true
+            }
+        }
+        target.surfaceTexture?.let { show(it, target.width, target.height) }
+    }
+
+    fun detach(target: TextureView) {
+        if (view !== target) return
+        view = null
+        hide()
+    }
+
+    private fun show(texture: SurfaceTexture, width: Int, height: Int) {
+        hide()
+        val fresh = Surface(texture)
+        surface = fresh
+        mpv.attachSurface(fresh)
+        resize(width, height)
+        mpv.setPropertyString("force-window", "yes")
+        mpv.setPropertyString("vo", "gpu")
+    }
+
+    private fun resize(width: Int, height: Int) = mpv.setPropertyString("android-surface-size", "${width}x$height")
+
+    private fun hide() {
+        val old = surface ?: return
+        surface = null
+        mpv.setPropertyString("vo", "null")
+        mpv.setPropertyString("force-window", "no")
+        mpv.detachSurface()
+        old.release()
+    }
+
+    // ---------------- Reports from mpv, on its own thread ----------------
+
+    override fun event(eventId: Int) {
+        when (eventId) {
+            MPVLib.MpvEvent.MPV_EVENT_FILE_LOADED -> main.post {
+                opening = false
+                loaded = true
+                changed()
+            }
+            MPVLib.MpvEvent.MPV_EVENT_PLAYBACK_RESTART -> main.post { drawing = loaded }
+        }
+    }
+
+    override fun eventEndFile(reason: Int, error: Int) {
+        // Any other reason means something else was asked for.
+        val ended = reason == MPVLib.MpvEndFileReason.MPV_END_FILE_REASON_EOF
+        if (!ended && reason != MPVLib.MpvEndFileReason.MPV_END_FILE_REASON_ERROR) return
+        main.post {
+            opening = false
+            loaded = false
+            firstFrame = false
+            paused = true
+            leaveFocus()
+            if (!ended) this.error = when (error) {
+                MPVLib.MpvError.MPV_ERROR_UNKNOWN_FORMAT, MPVLib.MpvError.MPV_ERROR_NOTHING_TO_PLAY -> "This version isn't a video. Try another one."
+                MPVLib.MpvError.MPV_ERROR_AO_INIT_FAILED, MPVLib.MpvError.MPV_ERROR_VO_INIT_FAILED -> "The player couldn't start on this phone."
+                else -> "This version didn't open. It may be offline or have expired."
+            }
+            changed()
+            if (ended) events.onEnded()
+        }
+    }
+
+    override fun eventProperty(property: String) {
+        if (property != "track-list") return
+        val list = Tracks.parse(mpv.getPropertyString("track-list"))
+        main.post { tracks = list }
+    }
+
+    override fun eventProperty(property: String, value: Boolean) {
+        main.post {
+            when (property) {
+                "pause" -> paused = value || !(loaded || opening)
+                "paused-for-cache" -> stalled = value
+                "seeking" -> seeking = value
+            }
+            changed()
+        }
+    }
+
+    override fun eventProperty(property: String, value: Long) {
+        main.post {
+            when (property) {
+                // While a file opens, this is still the last one's.
+                "time-pos" -> if (loaded) positionMs = value * 1000
+                "demuxer-cache-time" -> bufferedMs = value * 1000
+            }
+        }
+    }
+
+    override fun eventProperty(property: String, value: Double) {
+        main.post {
+            when (property) {
+                "duration" -> durationMs = (value * 1000).toLong()
+                "speed" -> speed = value.toFloat()
+            }
+            changed()
+        }
+    }
+
+    private fun changed() {
+        // Keeps the processor going with the screen off, and only then.
+        if (isPlaying || opening) wake.acquire(WAKE_LIMIT_MS) else if (wake.isHeld) wake.release()
+        events.onChanged()
+    }
+
+    private companion object { const val WAKE_LIMIT_MS = 6 * 60 * 60 * 1000L }
+}

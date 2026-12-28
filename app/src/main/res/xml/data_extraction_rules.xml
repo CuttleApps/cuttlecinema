@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <!-- Sources often hold a password or key. They move to a new phone directly, but never go into a cloud backup. -->
+    <cloud-backup>
+        <exclude domain="sharedpref" path="sources.xml" />
+    </cloud-backup>
+    <device-transfer />
+</data-extraction-rules>
