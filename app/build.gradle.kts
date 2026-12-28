@@ -27,13 +27,25 @@ android {
         animationsDisabled = true
     }
 
+    // The key every Cuttle app is signed with. Only the release workflow has it.
+    val releaseKey = System.getenv("SHOAL_KEYSTORE")?.let(::file)?.takeIf { it.exists() }
+    signingConfigs {
+        if (releaseKey != null) {
+            create("release") {
+                storeFile = releaseKey
+                storePassword = System.getenv("SHOAL_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("SHOAL_KEY_ALIAS")
+                keyPassword = System.getenv("SHOAL_KEYSTORE_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            // The shared release key comes with the first release; until then builds use the debug key.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
         // Development builds install alongside the real app instead of replacing it.
         debug {

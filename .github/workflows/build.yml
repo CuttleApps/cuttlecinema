@@ -1,0 +1,92 @@
+name: Build and release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# Releases go out one at a time, so an older one can't replace a newer one's description.
+concurrency:
+  group: release
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      PACKAGE: io.github.shoalapps.cuttlecinema
+      TAG: build-${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Unpack the release signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.SHOAL_KEYSTORE_BASE64 }}
+          CHANNEL_KEY: ${{ secrets.CHANNEL_KEY }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$CHANNEL_KEY" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            (umask 077; printf %s "$CHANNEL_KEY" > "$RUNNER_TEMP/channel.key")
+            echo "SHOAL_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          else
+            echo "::warning::The signing secrets aren't set, so this build isn't released"
+          fi
+
+      - name: Run unit tests; build the device tests and the release
+        env:
+          SHOAL_KEYSTORE_PASSWORD: ${{ secrets.SHOAL_KEYSTORE_PASSWORD }}
+          SHOAL_KEY_ALIAS: ${{ secrets.SHOAL_KEY_ALIAS }}
+        run: ./gradlew testDebugUnitTest assembleDebugAndroidTest assembleRelease --stacktrace
+
+      - name: Check who signed it
+        if: env.SHOAL_KEYSTORE != ''
+        run: |
+          signer=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          # The certificate Cuttle Apps insists on (RELEASE_CERT_SHA256 in its Catalog.kt).
+          "$signer" verify --print-certs app/build/outputs/apk/release/app-arm64-v8a-release.apk \
+            | grep -qi 2ba3700d9c8733489cf865e962e0dad438c00c62da9b4a89b44acb4e6325acf4
+
+      - name: Publish it
+        if: env.SHOAL_KEYSTORE != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          previous=$(gh release list --limit 1 --json tagName --jq '.[0].tagName // ""')
+          git log --no-merges --format='- %s' ${previous:+$previous..}HEAD | head -20 > notes.md
+          [ -s notes.md ] || echo "- Rebuilt with no changes" > notes.md
+          mkdir dist
+          for apk in app/build/outputs/apk/release/app-*-release.apk; do
+            type=$(basename "$apk" -release.apk)
+            cp "$apk" "dist/CuttleCinema-${type#app-}.apk"
+          done
+          mv dist/CuttleCinema-universal.apk dist/CuttleCinema.apk
+          gh release create "$TAG" dist/*.apk --target "$GITHUB_SHA" --title "Cuttle Cinema build $GITHUB_RUN_NUMBER" --notes-file notes.md
+
+      - name: Tell Cuttle Apps
+        if: env.SHOAL_KEYSTORE != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # A private repository's files are only handed over at their address in GitHub's API.
+          apk=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '.assets[] | select(.name == "CuttleCinema-arm64-v8a.apk") | .url')
+          mkdir channel
+          java tools/PrivateRelease.java manifest --package "$PACKAGE" --version "$GITHUB_RUN_NUMBER" --apk-url "$apk" \
+            --apk dist/CuttleCinema-arm64-v8a.apk --key-file "$RUNNER_TEMP/channel.key" --notes-file notes.md --out channel/latest.bin
+          cd channel
+          git init -q
+          git config user.name "github-actions[bot]"
+          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
+          git checkout -q -b channel
+          git add latest.bin
+          git commit -qm "Build $GITHUB_RUN_NUMBER"
+          git push -qf "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY" channel

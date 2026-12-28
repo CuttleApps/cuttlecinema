@@ -45,6 +45,16 @@
             </intent-filter>
         </activity>
 
+        <!-- How Cuttle Apps finds this app once its code has been added there. Only the system can send to it. -->
+        <receiver
+            android:name=".PrivateUpdatesMarker"
+            android:exported="true"
+            android:permission="android.permission.INSTALL_PACKAGES">
+            <intent-filter>
+                <action android:name="io.github.shoalapps.action.PRIVATE_UPDATES" />
+            </intent-filter>
+        </receiver>
+
         <service
             android:name=".player.PlaybackService"
             android:exported="true"

@@ -4,7 +4,7 @@ Cuttle Cinema is an Android app for films and shows from sources you add yoursel
 It's one of the [Cuttle Apps](https://shoalapps.github.io), and shares its layout and Material You style with
 [CuttleTube](https://github.com/ShoalApps/cuttletube).
 
-It's at an early stage and there are no releases yet.
+It's at an early stage and this repository is private. Releases go to phones that have been given a code: see [Releases](#releases).
 
 ## What it does
 
@@ -32,6 +32,20 @@ You need JDK 17 and the Android SDK.
 Everything that can offer films and shows is a [`Source`](app/src/main/java/io/github/shoalapps/cuttlecinema/data/Source.kt):
 it has categories, search, details and versions. `AddonSource` is the only one so far. Another kind of source needs its own
 `Source`, somewhere to add it in the Sources tab, and storage in `Store`. The rest of the app doesn't need to know.
+
+## Releases
+
+Every push to `main` builds the app, signs it with the Cuttle Apps release key, publishes it as `build-<n>` and puts an encrypted
+description of it on the `channel` branch. [Cuttle Apps](https://github.com/ShoalApps/cuttleapps) reads that every hour on phones
+where the app's code has been added, and its public code doesn't name this app. Without the signing secrets, the workflow only
+builds and tests.
+
+`tools/enrol.sh` makes the code. It asks for a GitHub token that can only read this repository, and a passphrase. Then in
+Cuttle Apps, go to Settings > Add a private app. The token is in the code, so treat the code and passphrase like a password and
+send them separately.
+
+The workflow needs these repository secrets: `CHANNEL_KEY`, and CuttleTube's `SHOAL_KEYSTORE_BASE64`, `SHOAL_KEYSTORE_PASSWORD` and
+`SHOAL_KEY_ALIAS`.
 
 ### Why mpv
 
