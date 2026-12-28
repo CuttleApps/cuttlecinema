@@ -81,12 +81,14 @@ jobs:
           apk=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '.assets[] | select(.name == "CuttleCinema-arm64-v8a.apk") | .url')
           mkdir channel
           java tools/PrivateRelease.java manifest --package "$PACKAGE" --version "$GITHUB_RUN_NUMBER" --apk-url "$apk" \
-            --apk dist/CuttleCinema-arm64-v8a.apk --key-file "$RUNNER_TEMP/channel.key" --notes-file notes.md --out channel/latest.bin
+            --apk dist/CuttleCinema-arm64-v8a.apk --key-file "$RUNNER_TEMP/channel.key" --notes-file notes.md --out latest.bin
+          # As text: GitHub's API takes some encrypted files for UTF-16 and garbles them.
+          base64 -w0 latest.bin > channel/latest.txt
           cd channel
           git init -q
           git config user.name "github-actions[bot]"
           git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
           git checkout -q -b channel
-          git add latest.bin
+          git add latest.txt
           git commit -qm "Build $GITHUB_RUN_NUMBER"
           git push -qf "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY" channel

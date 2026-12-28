@@ -6,7 +6,7 @@ repo=ShoalApps/cuttlecinema
 key=${CHANNEL_KEY_FILE:-$HOME/.local/share/cuttlecinema/channel.key}
 [ -f "$key" ] || { echo "The channel key isn't at $key"; exit 1; }
 command -v java >/dev/null || . "$HOME/.local/share/android-dev/env.sh"
-manifest="https://api.github.com/repos/$repo/contents/latest.bin?ref=channel"
+manifest="https://api.github.com/repos/$repo/contents/latest.txt?ref=channel"
 
 echo "Make a token at https://github.com/settings/personal-access-tokens/new"
 echo "Resource owner: ShoalApps. Only select repositories: cuttlecinema. Permissions: Contents, read-only."
