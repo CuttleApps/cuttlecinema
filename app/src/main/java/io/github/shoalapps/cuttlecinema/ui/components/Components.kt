@@ -245,11 +245,11 @@ private fun PosterSkeletons() {
     }
 }
 
-/** Films and episodes you're part way through, from every source. */
+/** Films and episodes you're part way through, or the episodes that come [next], from every source. */
 @Composable
-fun CarryOnRow(watching: List<Watching>, onOpen: (Watching) -> Unit) {
-    Column(Modifier.testTag("carry-on")) {
-        SectionHeader("Carry on watching")
+fun CarryOnRow(watching: List<Watching>, next: Boolean = false, onOpen: (Watching) -> Unit) {
+    Column(Modifier.testTag(if (next) "next-up" else "carry-on")) {
+        SectionHeader(if (next) "Next up" else "Carry on watching")
         LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             items(watching, key = { it.title.key }) { w ->
                 val source = remember { MutableInteractionSource() }
@@ -264,7 +264,7 @@ fun CarryOnRow(watching: List<Watching>, onOpen: (Watching) -> Unit) {
                 ) {
                     Box(Modifier.clip(RoundedCornerShape(16.dp)).onGloballyPositioned { bounds = it.boundsInRoot() }) {
                         Picture(w.title.background ?: w.title.poster, w.title.name, Modifier.fillMaxWidth().aspectRatio(16f / 9f), 0.dp)
-                        Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(4.dp).background(Color.White.copy(alpha = 0.4f))) {
+                        if (!next) Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(4.dp).background(Color.White.copy(alpha = 0.4f))) {
                             Box(Modifier.fillMaxWidth(w.fraction).fillMaxHeight().background(MaterialTheme.colorScheme.primary))
                         }
                     }

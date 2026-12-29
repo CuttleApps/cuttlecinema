@@ -44,6 +44,22 @@ class MergeTest {
         }
     }
 
+    @Test fun theNextEpisodeTakesThePlaceOfAFinishedOne() {
+        val show = Title("series", "Show", listOf(Ref("a", "s")))
+        fun ep(season: Int, n: Int, released: String? = null) = Episode(listOf(Ref("a", "$season-$n")), "x", season, n, released = released)
+        val all = listOf(ep(1, 1), ep(1, 2, "2026-01-01"), ep(1, 3, "2027-01-01"), ep(0, 1))
+        assertEquals("1:2", Episodes.after(all[0], all, "2026-12-29")?.key)
+        assertEquals(null, Episodes.after(all[1], all, "2026-12-29"))
+        assertEquals("1:3", Episodes.after(all[1], all, "2027-01-01")?.key)
+        assertEquals(null, Episodes.after(all[2], all, "2027-01-01"))
+        val film = Watching(film("a", "tt1", "tt1"), null, "", 60_000, 600_000)
+        val list = WatchList.nextUp(listOf(film, Watching(show, "1:1", "S1 E1", 60_000, 600_000)), show, all[1])
+        assertEquals(listOf("1:2", null), list.map { it.episodeKey })
+        assertEquals(listOf(true, false), list.map { it.isNext })
+        // Starting it moves it from "Next up" to "Carry on watching".
+        assertEquals(listOf(false, false), WatchList.update(list, Watching(show, "1:2", "S1 E2", 20_000, 600_000)).map { it.isNext })
+    }
+
     @Test fun aFilmAndAShowAreNeverTheSame() {
         assertEquals(2, Merge.list(listOf(film("a", "tt1", "tt1"), film("a", "tt1", "tt1").copy(type = "series"))).size)
     }

@@ -96,6 +96,7 @@ class Store(context: Context, private val client: AddonClient, private val log: 
         _watching.value.firstOrNull { it.title.sameAs(title) && it.episodeKey == episodeKey }
 
     fun watched(entry: Watching) = saveWatching(WatchList.update(_watching.value, entry))
+    fun nextUp(title: Title, episode: Episode) = saveWatching(WatchList.nextUp(_watching.value, title, episode))
     fun forget(title: Title) = saveWatching(_watching.value.filterNot { it.title.sameAs(title) })
 
     private fun saveWatching(list: List<Watching>) {
@@ -113,6 +114,10 @@ object WatchList {
         val others = list.filterNot { it.title.sameAs(entry.title) }
         return if (finished(entry.positionMs, entry.durationMs)) others else (listOf(entry) + others).take(KEEP)
     }
+
+    /** The next episode takes the place of the one that was finished. */
+    fun nextUp(list: List<Watching>, title: Title, episode: Episode): List<Watching> =
+        (listOf(Watching(title, episode.key, episode.label, 0, 0)) + list.filterNot { it.title.sameAs(title) }).take(KEEP)
 
     /** The last few minutes are credits, up to a twentieth of the running time. */
     fun finished(positionMs: Long, durationMs: Long) = durationMs > 0 && positionMs >= durationMs * 95 / 100

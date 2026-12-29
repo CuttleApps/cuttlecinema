@@ -318,6 +318,12 @@ class WatchTest {
         instrumentation.runOnMainSync { player.seekTo(37_000) }
         compose.waitUntil(30_000) { player.episode?.number == 2 && player.playing?.name == "Episode two" && player.firstFrame && player.positionMs in 1_000..20_000 }
         assertEquals(null, player.error)
+        // Finishing one puts the next on Home, before any of it has been watched.
+        instrumentation.runOnMainSync { player.choose(player.episodes.first()); player.playFirst() }
+        compose.waitUntil(30_000) { player.episode?.number == 1 && player.firstFrame }
+        instrumentation.runOnMainSync { player.seekTo(39_000); player.close() }
+        compose.waitUntilAtLeastOneExists(hasTestTag("next-up"), 10_000)
+        assertEquals("1:2", AppGraph.store.watching.value.single().episodeKey)
     }
 
     @Test fun searchMergesEverySource() {

@@ -61,6 +61,14 @@ data class Episode(
     val label get() = listOfNotNull(season?.let { if (it == 0) "Special" else "S$it" }, number?.let { "E$it" }).joinToString(" ")
 }
 
+object Episodes {
+    /** The one after [now] in [all], unless it isn't out by [today] ("2026-12-29"). Specials don't follow the last season. */
+    fun after(now: Episode, all: List<Episode>, today: String): Episode? =
+        all.getOrNull(all.indexOfFirst { it.key == now.key }.takeIf { it >= 0 }?.plus(1) ?: -1)
+            ?.takeIf { it.season != 0 || now.season == 0 }
+            ?.takeIf { it.released == null || it.released <= today }
+}
+
 data class TitlePage(val title: Title, val episodes: List<Episode>)
 
 data class SubtitleLink(val url: String, val lang: String)
@@ -97,5 +105,7 @@ data class Watching(
     val positionMs: Long,
     val durationMs: Long,
 ) {
+    /** Not started: the episode before it was finished. */
+    val isNext get() = positionMs == 0L
     val fraction get() = if (durationMs > 0) (positionMs.toFloat() / durationMs).coerceIn(0f, 1f) else 0f
 }
