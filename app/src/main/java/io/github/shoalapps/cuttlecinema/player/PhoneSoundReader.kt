@@ -3,6 +3,8 @@ package io.github.shoalapps.cuttlecinema.player
 import android.content.Context
 import android.os.Process
 import dev.jdtech.mpv.MPVLib
+import io.github.shoalapps.cuttlecinema.skip.Chapters
+import io.github.shoalapps.cuttlecinema.skip.FileFacts
 import io.github.shoalapps.cuttlecinema.skip.SoundPrints
 import io.github.shoalapps.cuttlecinema.skip.SoundReader
 import io.github.shoalapps.cuttlecinema.skip.SoundSource
@@ -14,13 +16,37 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** A second, silent mpv that writes the sound to a file as fast as it can, small and without the picture. */
 class PhoneSoundReader(private val context: Context) : SoundReader {
     private class Watcher : MPVLib.EventObserver {
         /** Null while it's going, then whether it got to the end. */
         @Volatile var ended: Boolean? = null
+        @Volatile var loaded = false
+        override fun event(eventId: Int) { if (eventId == MPVLib.MpvEvent.MPV_EVENT_FILE_LOADED) loaded = true }
         override fun eventEndFile(reason: Int, error: Int) { ended = reason == MPVLib.MpvEndFileReason.MPV_END_FILE_REASON_EOF }
+    }
+
+    override suspend fun look(from: SoundSource): FileFacts? = withContext(Dispatchers.IO) {
+        val file = File(context.cacheDir, "sound-${UUID.randomUUID()}.pcm")
+        val watcher = Watcher()
+        var mpv: MPVLib? = null
+        try {
+            mpv = start(from, 0, 1, file, watcher, paused = true)
+            withTimeoutOrNull(LOOK_MS) { while (!watcher.loaded && watcher.ended == null) delay(30) }
+            val length = mpv.takeIf { watcher.loaded }?.getPropertyString("duration")?.toDoubleOrNull() ?: return@withContext null
+            FileFacts((length * 1000).toLong(), Chapters.parse(mpv.getPropertyString("chapter-list")))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            null
+        } finally {
+            withContext(NonCancellable) {
+                runCatching { mpv?.destroy() }
+                file.delete()
+            }
+        }
     }
 
     override suspend fun read(from: SoundSource, startMs: Long, endMs: Long, hold: () -> Boolean, take: suspend (ShortArray, Int) -> Unit): Boolean = withContext(Dispatchers.IO) {
@@ -70,7 +96,7 @@ class PhoneSoundReader(private val context: Context) : SoundReader {
         }
     }
 
-    private fun start(from: SoundSource, startMs: Long, endMs: Long, file: File, watcher: Watcher): MPVLib {
+    private fun start(from: SoundSource, startMs: Long, endMs: Long, file: File, watcher: Watcher, paused: Boolean = false): MPVLib {
         val before = Process.getThreadPriority(Process.myTid())
         // Its threads take this over, and the picture comes first.
         runCatching { Process.setThreadPriority(5) }
@@ -98,6 +124,7 @@ class PhoneSoundReader(private val context: Context) : SoundReader {
                 option("demuxer-max-back-bytes", "0")
                 // Written out by the player when it started.
                 File(context.filesDir, "mpv/cacert.pem").takeIf { it.isFile }?.let { option("tls-ca-file", it.path); option("tls-verify", "yes") }
+                if (paused) option("pause", "yes")
                 mpv.init()
                 mpv.addObserver(watcher)
                 mpv.setPropertyString("user-agent", from.headers.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value ?: "CuttleCinema")
@@ -111,4 +138,6 @@ class PhoneSoundReader(private val context: Context) : SoundReader {
             }
         } finally { runCatching { Process.setThreadPriority(before) } }
     }
+
+    private companion object { const val LOOK_MS = 30_000L }
 }

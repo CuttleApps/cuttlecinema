@@ -360,6 +360,9 @@ class WatchTest {
         compose.waitUntil(10_000) { folder.walk().none { it.isFile } }
     }
 
+    /** The app does less on such a network, so a test can fail when the emulator moves to one. */
+    private fun metered() = instrumentation.targetContext.getSystemService(android.net.ConnectivityManager::class.java).isActiveNetworkMetered
+
     @Test fun whatWasSeenBeforeIsThereAtOnce() {
         addBoth()
         waitFor("The Long Tide")
@@ -374,7 +377,8 @@ class WatchTest {
         // Part way through it, so its page opens it too, without playing or showing it.
         val film = AppGraph.store.watching.value.single()
         instrumentation.runOnMainSync { player.open(film.title) }
-        compose.waitUntil(30_000) { player.prepared }
+        val opened = runCatching { compose.waitUntil(30_000) { player.prepared } }
+        assertTrue("metered ${metered()}, ${player.versions.map { "${it.loading} ${it.versions.size} ${it.problem}" }}, " + player.player.describePicture(), opened.isSuccess)
         Thread.sleep(1_500)
         assertEquals(null, player.playing)
         assertEquals(false, player.isPlaying)
@@ -445,6 +449,32 @@ class WatchTest {
         shot("17-next-episode")
         compose.onNodeWithTag("skip").performClick()
         compose.waitUntil(30_000) { player.episode?.number == 2 && player.playing?.name == "Episode two" && player.firstFrame }
+    }
+
+    /** With every intro skipped, one at the start is never loaded first, and is still there to go back to. */
+    @Test fun anEpisodeStartsAfterItsIntro() {
+        addBoth()
+        instrumentation.runOnMainSync { AppGraph.store.updateSettings { it.copy(intros = 2) } }
+        try {
+            compose.onNodeWithTag("shelves").performScrollToNode(hasText("New shows"))
+            waitFor("Harbour Lights")
+            compose.onNodeWithText("Harbour Lights").performClick()
+            waitFor("Episode one")
+            // Known before it's played, as it is when the episode before has just been on.
+            kotlinx.coroutines.runBlocking { AppGraph.skipTimes.find("imdb_id=tt0000009&season=1&episode=1", "series") }
+            val places = java.util.concurrent.CopyOnWriteArrayList<Long>()
+            val watcher = kotlin.concurrent.thread { runCatching { while (true) { if (player.isPlaying && player.firstFrame) places += player.positionMs; Thread.sleep(50) } } }
+            instrumentation.runOnMainSync { player.playFirst() }
+            val said = runCatching { compose.waitUntil(30_000) { player.skipped != null } }.isSuccess
+            watcher.interrupt()
+            assertTrue("at ${player.positionMs}, $places, " + player.player.describePicture(), said && places.first() >= 19_000)
+            compose.onNodeWithTag("unskip").performClick()
+            compose.waitUntil(10_000) { player.positionMs in 1_000..8_000 && !player.buffering }
+            compose.waitUntil(10_000) { player.positionMs in 4_000..15_000 }
+            assertEquals(null, player.error)
+        } finally {
+            instrumentation.runOnMainSync { player.close(); AppGraph.store.updateSettings { it.copy(intros = 1) } }
+        }
     }
 
     @Test fun theLogoAndEpisodeShowAndTheSmallWindowPlaysOn() {
@@ -536,7 +566,7 @@ class WatchTest {
         instrumentation.runOnMainSync { player.playFirst() }
         fun known() = kotlinx.coroutines.runBlocking { AppGraph.sounds.of(listOf("tt0000010")) }
         val heard = runCatching { compose.waitUntil(60_000) { player.positionMs >= 21_000 && known().any { it.stretches.isNotEmpty() && it.watched.size >= 4 } } }
-        assertTrue("at ${player.positionMs}, ${known().map { r -> "${r.stretches.map { it.prints.size }} ${r.watched}" }}, ${player.player.describePicture()}", heard.isSuccess)
+        assertTrue("metered ${metered()}, at ${player.positionMs}, ${known().map { r -> "${r.stretches.map { it.prints.size }} ${r.watched}" }}, ${player.player.describePicture()}", heard.isSuccess)
         assertEquals(null, player.skipped)
 
         instrumentation.runOnMainSync { player.choose(player.episodes[1]); player.playFirst() }

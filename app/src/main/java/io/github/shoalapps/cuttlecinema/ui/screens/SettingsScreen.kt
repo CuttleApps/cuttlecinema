@@ -113,7 +113,7 @@ fun SettingsScreen(onBack: () -> Unit, onLog: () -> Unit, onNuvio: () -> Unit) {
                 }
             }
             settingsGroup("Skipping") {
-                row { SettingsToggle("Skip buttons", "For intros, recaps and credits. Asks introdb.app about what you play.", settings.skipButtons, it) { on -> update { s -> s.copy(skipButtons = on) } } }
+                row { SettingsToggle("Skip buttons", "For intros, recaps and credits. Asks introdb.app about what you play or are about to.", settings.skipButtons, it) { on -> update { s -> s.copy(skipButtons = on) } } }
                 if (settings.skipButtons) {
                     val ways = listOf("Button", "After once", "Always")
                     row { SettingsChoices("Skip intros", "After once plays each different intro the first time, then skips it by itself. Always skips recaps too.", ways, settings.introsNow, it) { i -> update { s -> s.copy(intros = i, autoSkip = false) } } }

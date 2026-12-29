@@ -46,7 +46,8 @@ class SkipTimes(private val client: AddonClient, private val log: ErrorLog) {
         return try {
             parse(client.get("$base/segments?$question")).also { known[question] = it }
         } catch (e: SourceException) {
-            if (e.code != 404) log.failed(null, Step.SKIPS, type, e.fault, e.code)
+            // Nobody has timed it, which won't change while it's on.
+            if (e.code == 404) known[question] = emptyList() else log.failed(null, Step.SKIPS, type, e.fault, e.code)
             emptyList()
         }
     }
