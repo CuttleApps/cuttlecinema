@@ -28,6 +28,7 @@ import io.github.shoalapps.common.expressive.SettingsLink
 import io.github.shoalapps.common.expressive.SettingsToggle
 import io.github.shoalapps.common.expressive.settingsGroup
 import io.github.shoalapps.cuttlecinema.AppGraph
+import kotlinx.coroutines.launch
 import io.github.shoalapps.cuttlecinema.BuildConfig
 import io.github.shoalapps.cuttlecinema.player.Tracks
 import io.github.shoalapps.cuttlecinema.ui.components.AS_THE_FILE_HAS_IT
@@ -112,8 +113,14 @@ fun SettingsScreen(onBack: () -> Unit, onLog: () -> Unit, onNuvio: () -> Unit) {
                 }
             }
             settingsGroup("Skipping") {
-                row { SettingsToggle("Skip buttons", "For intros, recaps and credits, where someone has timed them. Asks introdb.app about what you play.", settings.skipButtons, it) { on -> update { s -> s.copy(skipButtons = on) } } }
-                if (settings.skipButtons) row { SettingsToggle("Skip intros by itself", "Recaps too. Go back to watch one, and it plays.", settings.autoSkip, it) { on -> update { s -> s.copy(autoSkip = on) } } }
+                row { SettingsToggle("Skip buttons", "For intros, recaps and credits. Asks introdb.app about what you play.", settings.skipButtons, it) { on -> update { s -> s.copy(skipButtons = on) } } }
+                if (settings.skipButtons) {
+                    val ways = listOf("Button", "After once", "Always")
+                    row { SettingsChoices("Skip intros", "After once plays each different intro the first time, then skips it by itself. Always skips recaps too.", ways, settings.introsNow, it) { i -> update { s -> s.copy(intros = i, autoSkip = false) } } }
+                    row { SettingsChoices("Skip credits", "After once is the same for each different ending", ways, settings.credits, it) { i -> update { s -> s.copy(credits = i) } } }
+                    row { SettingsToggle("Recognise intros by sound", "For episodes nobody has timed, such as fan edits. Reads the start and end of an episode a second time, only on Wi-Fi. What it learns stays on your phone.", settings.listenForIntros, it) { on -> update { s -> s.copy(listenForIntros = on) } } }
+                    row { SettingsLink("Play every intro again", "Forgets which ones you've seen", it) { AppGraph.scope.launch { AppGraph.sounds.clear() } } }
+                }
             }
             settingsGroup("Torrents") {
                 row { SettingsToggle("Play torrents", "Others can see your internet address, and your phone uploads while you watch", settings.torrents, it) { on -> update { s -> s.copy(torrents = on) } } }

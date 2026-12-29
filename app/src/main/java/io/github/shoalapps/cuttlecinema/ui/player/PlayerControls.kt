@@ -49,6 +49,7 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Speed
@@ -364,16 +365,18 @@ fun PlayerControls(
 
 @Composable
 private fun SkipButton(vm: PlayerModel, modifier: Modifier = Modifier) {
-    val skip = vm.skip ?: return
+    // Right after an intro was skipped by itself, the way back to it.
+    val back = vm.skipped
+    val skip = back ?: vm.skip ?: return
     Button(
-        onClick = { vm.skip(skip) },
+        onClick = { if (back != null) vm.unskip() else vm.skip(skip) },
         colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black),
         contentPadding = PaddingValues(start = 12.dp, end = 16.dp),
-        modifier = modifier.height(40.dp).testTag("skip"),
+        modifier = modifier.height(40.dp).testTag(if (back != null) "unskip" else "skip"),
     ) {
-        Icon(Icons.Rounded.SkipNext, null, modifier = Modifier.size(20.dp))
+        Icon(if (back != null) Icons.Rounded.Replay else Icons.Rounded.SkipNext, null, modifier = Modifier.size(20.dp))
         Spacer(Modifier.width(6.dp))
-        Text(if (vm.leadsOn(skip)) "Next episode" else skip.kind.label, maxLines = 1)
+        Text(if (back != null) skip.kind.back else if (vm.leadsOn(skip)) "Next episode" else skip.kind.label, maxLines = 1)
     }
 }
 

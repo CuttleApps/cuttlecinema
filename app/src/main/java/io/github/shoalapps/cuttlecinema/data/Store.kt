@@ -18,8 +18,13 @@ data class Settings(
     val doubleTapSeconds: Int = 10,
     /** Asks IntroDB when intros, recaps and credits are. */
     val skipButtons: Boolean = true,
-    /** Jumps over intros and recaps without a tap. */
+    /** From before [intros]: jumps over every intro and recap without a tap. */
     val autoSkip: Boolean = false,
+    /** 0 leaves it to the button, 1 plays each different one once and then skips it, 2 always skips. */
+    val intros: Int = 1,
+    val credits: Int = 0,
+    /** Reads the start and end of episodes a second time, to know an intro again by its sound. */
+    val listenForIntros: Boolean = true,
     /** Goes on to the next episode when one ends. */
     val autoplayNext: Boolean = true,
     /** Two-letter codes. Blank leaves the choice to the file. */
@@ -36,7 +41,9 @@ data class Settings(
     val torrentsEarly: Boolean = false,
     /** Has read what playing a torrent means. */
     val torrentNoticeRead: Boolean = false,
-)
+) {
+    val introsNow get() = if (autoSkip) 2 else intros
+}
 
 /** A source as it's kept: an add-on with its manifest, or a media server ("server") with its [SavedServer]. */
 @Serializable

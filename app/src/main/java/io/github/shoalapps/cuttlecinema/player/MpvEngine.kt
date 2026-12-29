@@ -25,6 +25,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import dev.jdtech.mpv.MPVLib
+import io.github.shoalapps.cuttlecinema.skip.Chapters
 import java.io.File
 import java.security.KeyStore
 
@@ -62,6 +63,10 @@ class MpvEngine(private val context: Context, private val events: Events) : MPVL
     var bufferedMs by mutableLongStateOf(0L); private set
     var speed by mutableFloatStateOf(1f); private set
     var tracks by mutableStateOf<List<Track>>(emptyList()); private set
+    /** The parts the file is divided in, if it says. */
+    val chapters get() = Chapters.parse(mpv.getPropertyString("chapter-list"))
+    /** What's open: its address, and what to send along to get it. */
+    var source: Pair<String, Map<String, String>>? = null; private set
     var error by mutableStateOf<String?>(null); private set
 
     private val main = Handler(Looper.getMainLooper())
@@ -185,6 +190,7 @@ class MpvEngine(private val context: Context, private val events: Events) : MPVL
         stalled = false
         seeking = false
         tracks = emptyList()
+        source = url to headers
         positionMs = startMs
         durationMs = 0
         bufferedMs = 0

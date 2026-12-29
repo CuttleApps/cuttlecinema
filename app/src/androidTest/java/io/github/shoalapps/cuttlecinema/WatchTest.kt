@@ -55,8 +55,7 @@ class WatchTest {
 
     private fun json(text: String) = MockResponse().setHeader("Content-Type", "application/json").setBody(text)
 
-    private fun video(request: RecordedRequest): MockResponse {
-        val film = if (severalTracks) tracks else film
+    private fun video(request: RecordedRequest, film: ByteArray = if (severalTracks) tracks else this.film): MockResponse {
         val from = request.getHeader("Range")?.substringAfter("bytes=")?.substringBefore('-')?.toIntOrNull() ?: 0
         val part = Buffer().write(film, from, film.size - from)
         return MockResponse().setResponseCode(if (request.getHeader("Range") != null) 206 else 200)
@@ -80,7 +79,11 @@ class WatchTest {
                 "catalogs":[{"type":"movie","id":"films","name":"Popular","extra":[{"name":"search"}]},{"type":"series","id":"shows","name":"New shows"}]}""",
             "/alpha/catalog/movie/films.json" to """{"metas":[{"id":"tt1","type":"movie","name":"The Long Tide","releaseInfo":"1968"},{"id":"tt2","type":"movie","name":"Low Water","releaseInfo":"1971"}]}""",
             "/alpha/catalog/movie/films/search=tide.json" to """{"metas":[{"id":"tt1","type":"movie","name":"The Long Tide"}]}""",
-            "/alpha/catalog/series/shows.json" to """{"metas":[{"id":"tt0000009","type":"series","name":"Harbour Lights","releaseInfo":"2024-"}]}""",
+            "/alpha/catalog/series/shows.json" to """{"metas":[{"id":"tt0000009","type":"series","name":"Harbour Lights","releaseInfo":"2024-"},{"id":"tt0000010","type":"series","name":"Deep Quay"}]}""",
+            "/alpha/meta/series/tt0000010.json" to """{"meta":{"id":"tt0000010","type":"series","name":"Deep Quay","videos":[${(1..3).joinToString { """{"id":"tt0000010:1:$it","season":1,"episode":$it,"title":"Part $it"}""" }}]}}""",
+            "/alpha/stream/series/tt0000010%3A1%3A1.json" to """{"streams":[{"name":"Part 1","url":"${server.url("/episode1.mkv")}"}]}""",
+            "/alpha/stream/series/tt0000010%3A1%3A2.json" to """{"streams":[{"name":"Part 2","url":"${server.url("/episode2.mkv")}"}]}""",
+            "/alpha/stream/series/tt0000010%3A1%3A3.json" to """{"streams":[{"name":"Part 3","url":"${server.url("/episode3.mkv")}"}]}""",
             "/alpha/meta/movie/tt1.json" to """{"meta":{"id":"tt1","type":"movie","name":"The Long Tide","releaseInfo":"1968","runtime":"97 min","imdbRating":"7.9","description":"A lighthouse keeper counts the ships that never arrive.","genres":["Drama","Mystery"],"cast":["Ann Other"],"director":["A. N. Example"]}}""",
             "/alpha/meta/series/tt0000009.json" to """{"meta":{"id":"tt0000009","type":"series","name":"Harbour Lights","description":"Night shifts on the quay.","videos":[{"id":"tt0000009:1:1","season":1,"episode":1,"title":"Moorings"},{"id":"tt0000009:1:2","season":1,"episode":2,"title":"Slack Tide"}]}}""",
             "/alpha/stream/movie/tt1.json" to """{"streams":[{"name":"360p","description":"HEVC 10-bit, Dolby Digital Plus 5.1","url":"${server.url("/film.mkv")}"},{"name":"Torrent","infoHash":"00"}]}""",
@@ -112,6 +115,7 @@ class WatchTest {
                 if (request.method == "POST") sent += path to request.body.clone().readUtf8()
                 return when {
                     path == "/film.mkv" -> video(request)
+                    path.startsWith("/episode") -> video(request, instrumentation.context.assets.open(path.drop(1)).readBytes())
                     silent -> MockResponse().setResponseCode(503)
                     // Only for whoever is signed in, so the player has to say so too.
                     path.startsWith("/home/Videos/f1/stream") -> if ("shed-token" in request.getHeader("Authorization").orEmpty()) video(request) else MockResponse().setResponseCode(401)
@@ -143,6 +147,7 @@ class WatchTest {
             AppGraph.store.watching.value.forEach { AppGraph.store.forget(it.title) }
             AppGraph.store.forgetChoices()
         }
+        kotlinx.coroutines.runBlocking { AppGraph.sounds.clear() }
         // It complains about the answer it is still holding back.
         runCatching { server.shutdown() }
         seeder?.stop()
@@ -422,6 +427,39 @@ class WatchTest {
         shot("17-next-episode")
         compose.onNodeWithTag("skip").performClick()
         compose.waitUntil(30_000) { player.episode?.number == 2 && player.playing?.name == "Episode two" && player.firstFrame }
+    }
+
+    /** Nobody has timed these. The first two share an opening, at different times, and the third has a new one. */
+    @Test fun anOpeningPlaysOnceAndIsThenSkippedByItsSound() {
+        addBoth()
+        compose.onNodeWithTag("shelves").performScrollToNode(hasText("New shows"))
+        waitFor("Deep Quay")
+        compose.onNodeWithText("Deep Quay").performClick()
+        waitFor("Part 1")
+        instrumentation.runOnMainSync { player.playFirst() }
+        fun known() = kotlinx.coroutines.runBlocking { AppGraph.sounds.of(listOf("tt0000010")) }
+        val heard = runCatching { compose.waitUntil(60_000) { player.positionMs >= 21_000 && known().any { it.stretches.isNotEmpty() && it.watched.size >= 4 } } }
+        assertTrue("at ${player.positionMs}, ${known().map { r -> "${r.stretches.map { it.prints.size }} ${r.watched}" }}, ${player.player.describePicture()}", heard.isSuccess)
+        assertEquals(null, player.skipped)
+
+        instrumentation.runOnMainSync { player.choose(player.episodes[1]); player.playFirst() }
+        val skipped = runCatching { compose.waitUntil(40_000) { player.skipped != null } }
+        assertTrue("at ${player.positionMs}, ${known().map { r -> "${r.stretches.map { it.prints.size }} ${r.marks} ${r.watched}" }}", skipped.isSuccess)
+        compose.waitUntilAtLeastOneExists(hasTestTag("unskip"), 5_000)
+        shot("18-watch-intro")
+        compose.waitUntil(10_000) { player.positionMs in 23_500..32_000 }
+        // Going back to it plays it.
+        compose.onNodeWithTag("unskip").performClick()
+        compose.waitUntil(10_000) { player.positionMs in 2_000..6_000 && !player.buffering }
+        compose.waitUntil(20_000) { player.positionMs in 9_000..20_000 }
+        assertEquals("Skip intro", player.skip?.kind?.label)
+
+        instrumentation.runOnMainSync { player.choose(player.episodes[2]); player.playFirst() }
+        compose.waitUntil(40_000) { player.playing?.name == "Part 3" && player.firstFrame && player.positionMs >= 14_000 }
+        assertTrue("${player.positionMs}", player.positionMs < 20_000)
+        assertEquals(null, player.skipped)
+        assertEquals(null, player.error)
+        instrumentation.runOnMainSync { player.close() }
     }
 
     @Test fun theNextEpisodePlaysWhenOneEnds() {

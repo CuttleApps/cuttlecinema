@@ -16,6 +16,9 @@ up to date, or download `CuttleCinema.apk` from the [latest release](../../relea
 - Carries on where you left off, whichever source you used
 - Skips intros, recaps and credits, using times from [IntroDB](https://introdb.app). It needs no account. IntroDB is told the
   IMDb id, season and episode of what you play, unless you turn this off in Settings
+- Plays each different intro once, then skips it by itself, with a button to go back. Where nobody has timed an episode, as with
+  fan edits, it uses the file's chapters or knows the intro again by its sound. That reads part of the episode a second time,
+  only on Wi-Fi, and what it learns stays on your phone.
 - Plays with [mpv](https://mpv.io), with background play, a mini player, speed control, and a choice of sound and subtitles
 
 A source can give torrents too. While one plays, other people can see your internet address and your phone sends them

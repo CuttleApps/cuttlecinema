@@ -42,4 +42,12 @@ class AskSkipTimesTest {
         assertTrue(credits.toEnd(200_000)); assertFalse(credits.toEnd(260_000)); assertFalse(credits.toEnd(0))
         assertTrue(credits.copy(endMs = null).covers(999_999))
     }
+
+    @Test fun aRecutShowIsntAskedAbout() {
+        val times = SkipTimes(AddonClient(okhttp3.OkHttpClient()), ErrorLog(java.io.File("nowhere")))
+        val episode = Episode(listOf(Ref("a", "x")), "One", 1, 1)
+        fun ask(name: String) = times.question(Title("series", name, listOf(Ref("a", "x")), imdb = "tt0388629"), episode)
+        listOf("One Pace", "Muhn Pace", "One Piece: Fan Edit", "One Piece Recut").forEach { org.junit.Assert.assertNull(it, ask(it)) }
+        org.junit.Assert.assertNotNull(ask("One Piece"))
+    }
 }
