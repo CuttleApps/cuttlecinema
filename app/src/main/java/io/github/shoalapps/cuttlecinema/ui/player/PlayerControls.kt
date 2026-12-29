@@ -96,7 +96,7 @@ fun PlayerControls(
             IconButton(onClick = onCollapse, modifier = Modifier.align(Alignment.TopStart).padding(4.dp)) {
                 Icon(Icons.Rounded.KeyboardArrowDown, "Minimise", tint = Color.White)
             }
-            if (vm.canPlay) Box(Modifier.align(Alignment.Center)) { PlayPauseButton(false, vm.playWhenFound, vm::playFirst) }
+            if (vm.canPlay) Box(Modifier.align(Alignment.Center)) { PlayPauseButton(false, vm.playWhenFound, onClick = vm::playFirst) }
             vm.resume?.let { w ->
                 Text(
                     "Carry on from ${formatDuration(w.positionMs / 1000)}",
