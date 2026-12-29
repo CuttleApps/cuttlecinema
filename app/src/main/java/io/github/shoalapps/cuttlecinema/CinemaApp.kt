@@ -13,6 +13,7 @@ import io.github.shoalapps.cuttlecinema.data.NuvioAccount
 import io.github.shoalapps.cuttlecinema.data.NuvioApi
 import io.github.shoalapps.cuttlecinema.data.SkipTimes
 import io.github.shoalapps.cuttlecinema.data.Store
+import io.github.shoalapps.cuttlecinema.data.WatchSync
 import io.github.shoalapps.cuttlecinema.player.PlayerModel
 import io.github.shoalapps.cuttlecinema.torrent.TorrentEngine
 import kotlinx.coroutines.CoroutineScope
@@ -55,7 +56,8 @@ object AppGraph {
     val servers by lazy { MediaServers(client, log) }
     val nuvioApi by lazy { NuvioApi(http) }
     val nuvio by lazy { NuvioAccount(app, scope, nuvioApi, store, client, log) }
+    val sync by lazy { WatchSync(scope, store, nuvio) }
     val catalogues by lazy { Catalogues(scope, store) }
     /** Outlives the activity, so playback carries on in the background. */
-    val player by lazy { PlayerModel(app, scope, store, log, skipTimes) { TorrentEngine(File(app.cacheDir, "torrents")) } }
+    val player by lazy { PlayerModel(app, scope, store, log, skipTimes, sync) { TorrentEngine(File(app.cacheDir, "torrents")) } }
 }

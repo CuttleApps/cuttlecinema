@@ -24,11 +24,14 @@ data class NuvioSession(val access: String, val refresh: String, val endsAt: Lon
 
 data class NuvioProfile(val index: Int, val name: String, val sharesAddons: Boolean, val locked: Boolean)
 data class NuvioAddon(val url: String, val enabled: Boolean)
-data class NuvioProgress(val contentId: String, val type: String, val season: Int?, val episode: Int?, val positionMs: Long, val durationMs: Long, val at: Long)
+@Serializable
+data class NuvioProgress(val contentId: String, val type: String, val season: Int?, val episode: Int?, val positionMs: Long, val durationMs: Long, val at: Long, val videoId: String = "") {
+    fun sameAs(o: NuvioProgress) = contentId == o.contentId && season == o.season && episode == o.episode
+}
 
 /**
- * Nuvio's own interface for other apps, as its guide describes it (nuvio.tv/docs/server-api). Only what
- * reads is here. Several of its calls replace a whole list and delete what's left out, so those must never be added.
+ * Nuvio's own interface for other apps, as its guide describes it (nuvio.tv/docs/server-api). It only reads,
+ * apart from [push]. Several of its calls replace a whole list and delete what's left out, so those must never be added.
  */
 class NuvioApi(http: OkHttpClient, private val now: () -> Long = System::currentTimeMillis) {
     private val http = http.newBuilder().callTimeout(30, TimeUnit.SECONDS).build()
@@ -70,6 +73,20 @@ class NuvioApi(http: OkHttpClient, private val now: () -> Long = System::current
                 o.long("season")?.toInt(), o.long("episode")?.toInt(), o.long("position") ?: 0, o.long("duration") ?: 0, o.long("last_watched") ?: 0,
             )
         }.sortedByDescending { it.at }
+
+    /** Adds where you got to, or moves it on. Nuvio leaves everything else as it is, and counts something as watched by itself. */
+    suspend fun push(session: NuvioSession, profile: Int, entries: List<NuvioProgress>) {
+        rpc("sync_push_watch_progress", session) {
+            put("p_profile_id", profile)
+            put("p_entries", JsonArray(entries.map { e ->
+                buildJsonObject {
+                    put("content_id", e.contentId); put("content_type", e.type); put("video_id", e.videoId)
+                    if (e.season != null && e.episode != null) { put("season", e.season); put("episode", e.episode) }
+                    put("position", e.positionMs); put("duration", e.durationMs); put("last_watched", e.at)
+                }
+            }))
+        }
+    }
 
     /** The languages for sound and subtitles, as far as they can be told. */
     suspend fun languages(session: NuvioSession, profile: Int): Pair<String?, String?> =

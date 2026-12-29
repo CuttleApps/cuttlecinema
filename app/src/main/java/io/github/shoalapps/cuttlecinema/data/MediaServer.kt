@@ -47,7 +47,7 @@ data class SignInCode(val code: String, val secret: String, val device: String)
  * What Jellyfin, Emby and Silo have in common. Emby is where Jellyfin came from, and Silo answers the way
  * Jellyfin does at an address of its own (docs/jellycompat-api.md in Silo's source), so one way of asking does for all three.
  */
-class MediaServers(private val client: AddonClient, private val log: ErrorLog) {
+class MediaServers(private val client: AddonClient, private val log: ErrorLog, private val siloAppsPort: Int = SILO_APPS_PORT) {
     /** Finds the server at an address as someone would type it, such as "192.168.1.20:8096". */
     suspend fun find(typed: String): FoundServer = noting(log, "server", Step.SIGNING_IN, null) {
         val tries = addresses(typed)
@@ -58,7 +58,7 @@ class MediaServers(private val client: AddonClient, private val log: ErrorLog) {
                 look(base)?.let { return@noting it }
                 if (isSilo(base)) {
                     // Silo's own address. The one it keeps for other apps is usually beside it.
-                    val beside = base.toHttpUrlOrNull()!!.newBuilder().port(SILO_APPS_PORT).encodedPath("/").build().toString().trimEnd('/')
+                    val beside = base.toHttpUrlOrNull()!!.newBuilder().port(siloAppsPort).encodedPath("/").build().toString().trimEnd('/')
                     try { look(beside)?.takeIf { it.silo }?.let { return@noting it } } catch (e: SourceException) { /* Said below. */ }
                     throw SourceException("That's Silo's own address. Use the one it has for Jellyfin apps, which is under Admin, Integrations, Compatibility in Silo. It usually ends in :$SILO_APPS_PORT.", Fault.NOT_A_SERVER)
                 }
@@ -165,12 +165,14 @@ class ServerSource(val server: SavedServer, private val client: AddonClient, pri
     /** Which of its own ids has an IMDb id, once it's been looked for. Blank when it hasn't got it. */
     private val known = java.util.concurrent.ConcurrentHashMap<String, String>()
 
-    private suspend fun ask(path: String, vararg query: Pair<String, String>): JsonObject {
-        val url = "${server.base}/$path?" + (listOf("userId" to server.userId) + query).joinToString("&") { (k, v) -> "$k=${enc(v)}" }
-        val answer = client.ask(url, MediaServers.headers(server.emby, server.device, server.token))
+    private suspend fun ask(path: String, vararg query: Pair<String, String>): JsonObject =
+        json(send("$path?" + (listOf("userId" to server.userId) + query).joinToString("&") { (k, v) -> "$k=${enc(v)}" })) as? JsonObject ?: throw unreadable()
+
+    private suspend fun send(path: String, json: String? = null): String {
+        val answer = client.ask("${server.base}/$path", MediaServers.headers(server.emby, server.device, server.token), json)
         if (answer.code == 401) throw SourceException("${server.name} wants you to sign in again. Add it again in Sources.", Fault.SIGNED_OUT, 401)
         if (answer.code !in 200..299) throw client.refused(host, answer.code)
-        return json(answer.text) as? JsonObject ?: throw unreadable()
+        return answer.text
     }
 
     /** Emby only takes the person in the address, and Jellyfin is leaving that way behind. */
@@ -254,6 +256,46 @@ class ServerSource(val server: SavedServer, private val client: AddonClient, pri
         ask(items, "Ids" to id, "Fields" to "MediaSources,MediaStreams").rows("Items").firstOrNull()?.rows("MediaSources").orEmpty().mapNotNull { version(id, it) }
     }
 
+    override suspend fun watching(): List<Watching> = doing(Step.PROGRESS, null) {
+        ask(if (server.emby) "Users/${server.userId}/Items/Resume" else "UserItems/Resume", "MediaTypes" to "Video", "Recursive" to "true", "Fields" to "$FIELDS,UserDataLastPlayedDate", "Limit" to "25").rows("Items").mapNotNull { o ->
+            val state = o["UserData"] as? JsonObject ?: return@mapNotNull null
+            val at = state.text("LastPlayedDate")?.let { runCatching { java.time.OffsetDateTime.parse(it).toInstant().toEpochMilli() }.getOrNull() } ?: return@mapNotNull null
+            val position = state.text("PlaybackPositionTicks")?.toLongOrNull()?.div(TICKS) ?: return@mapNotNull null
+            val length = o.text("RunTimeTicks")?.toLongOrNull()?.div(TICKS) ?: return@mapNotNull null
+            if (o.text("Type") != "Episode") return@mapNotNull title(o)?.let { Watching(it, null, "", position, length, at) }
+            val show = o.text("SeriesId") ?: return@mapNotNull null
+            val episode = Episode(emptyList(), "", o.text("ParentIndexNumber")?.toIntOrNull() ?: return@mapNotNull null, o.text("IndexNumber")?.toIntOrNull() ?: return@mapNotNull null)
+            val title = Title("series", o.text("SeriesName").orEmpty(), listOf(Ref(key, show)), poster = picture(show, "Primary", o.text("SeriesPrimaryImageTag"), 400))
+            Watching(title, episode.key, episode.label, position, length, at)
+        }
+    }
+
+    /** The server decides from this whether it counts as watched, as it does for its own apps. */
+    override suspend fun report(playback: Playback) {
+        val (item, version) = playback.version.own?.split('/', limit = 2) ?: return
+        val path = when (playback.stage) { Playback.Stage.STARTED -> "Sessions/Playing"; Playback.Stage.GOING -> "Sessions/Playing/Progress"; Playback.Stage.STOPPED -> "Sessions/Playing/Stopped" }
+        doing(Step.PROGRESS, playback.title.type) {
+            send(path, buildJsonObject {
+                put("ItemId", item); put("MediaSourceId", version); put("PlaySessionId", play?.takeIf { it.first == playback.version.own }?.second ?: UUID.randomUUID().toString()); put("PlayMethod", "DirectPlay"); put("CanSeek", true)
+                put("PositionTicks", playback.positionMs * TICKS); put("RunTimeTicks", playback.durationMs * TICKS); put("IsPaused", playback.paused)
+            }.toString())
+        }
+    }
+
+    /** What's being played, and the server's own name for this play of it. */
+    private var play: Pair<String, String>? = null
+
+    /** Silo only keeps your place for a play that it named itself, and whose link says so. */
+    override suspend fun start(version: Version): String {
+        val (item, source) = version.own?.split('/', limit = 2) ?: return version.url
+        val any = buildJsonObject { put("Type", "Video") }
+        val profile = buildJsonObject { put("DirectPlayProfiles", JsonArray(listOf(any))); put("TranscodingProfiles", JsonArray(emptyList())) }
+        val body = buildJsonObject { put("UserId", server.userId); put("MediaSourceId", source); put("DeviceProfile", profile) }
+        val session = doing(Step.PLAYING, null) { (json(send("Items/$item/PlaybackInfo?userId=${enc(server.userId)}", body.toString())) as? JsonObject)?.text("PlaySessionId") } ?: return version.url
+        play = version.own to session
+        return "${version.url}&playSessionId=${enc(session)}"
+    }
+
     /** What the server calls a title that came from somewhere else. Jellyfin can't be asked by IMDb id, so it's found by name and then checked. */
     private suspend fun find(title: Title, type: String): String? {
         val imdb = title.imdb ?: return null
@@ -317,11 +359,14 @@ class ServerSource(val server: SavedServer, private val client: AddonClient, pri
             },
             videoSize = size,
             group = "$key ${quality.orEmpty()} ${video?.text("Codec").orEmpty()}",
+            own = "$item/$id",
         )
     }
 
     private companion object {
         const val PAGE = 60
+        /** Its clock counts ten-millionths of a second. */
+        const val TICKS = 10_000L
         const val FIELDS = "ProviderIds,Overview,ProductionYear"
         fun itemType(type: String) = if (type == "series") "Series" else "Movie"
 

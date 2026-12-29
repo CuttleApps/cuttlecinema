@@ -91,6 +91,8 @@ data class Version(
     val fileIndex: Int? = null,
     /** The same for files that belong together, such as one release of a season. */
     val group: String? = null,
+    /** What its source calls it, for telling the source how far you got. */
+    val own: String? = null,
 ) {
     enum class Kind { PLAY, OPEN, UNSUPPORTED }
 }

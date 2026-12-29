@@ -76,7 +76,7 @@ fun ServerScreen(onBack: () -> Unit) {
         problem = null
         scope.launch { try { what() } catch (e: SourceException) { problem = e.message } finally { busy = false } }
     }
-    fun done(server: SavedServer) { AppGraph.store.saveServer(server); onBack() }
+    fun done(server: SavedServer) { AppGraph.store.saveServer(server); AppGraph.sync.refresh(); onBack() }
     fun find() = work { found = servers.find(address) }
     fun signIn() { val server = found ?: return; val secret = password; password = ""; work { done(servers.signIn(server, name, secret)) } }
 

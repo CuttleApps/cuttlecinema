@@ -16,8 +16,8 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 /**
- * Someone's Nuvio account, only ever read. It brings over add-ons, the library, where they got to and
- * their languages. Kept on this phone in a file of its own, which stays out of backups.
+ * Someone's Nuvio account. It brings over add-ons, the library, where they got to and their languages, and
+ * sends back where they got to here. Nothing else there is changed. Kept on this phone in a file of its own, which stays out of backups.
  */
 class NuvioAccount(context: Context, private val scope: CoroutineScope, private val api: NuvioApi, private val store: Store, private val client: AddonClient, private val log: ErrorLog) {
     @Serializable
@@ -33,6 +33,8 @@ class NuvioAccount(context: Context, private val scope: CoroutineScope, private 
         val sound: String? = null,
         val subtitles: String? = null,
         val syncedAt: Long = 0,
+        /** Watched here, and not sent yet. */
+        val unsent: List<NuvioProgress> = emptyList(),
     )
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -89,6 +91,30 @@ class NuvioAccount(context: Context, private val scope: CoroutineScope, private 
     /** When the app opens, unless it was only just done. */
     fun syncIfOld() { if (System.currentTimeMillis() - saved.syncedAt > 10 * 60_000) sync() }
 
+    private var sentAt = 0L
+
+    /** Notes how far something has been watched. It's sent every few minutes, and whenever it's paused or stopped. */
+    fun watched(playback: Playback) {
+        if (saved.session == null || saved.profile == null) return
+        val servers = store.sources.value.map { it.source }.filterIsInstance<ServerSource>().map { it.key }.toSet()
+        val new = NuvioProgressReader.record(playback, saved.library, servers, System.currentTimeMillis()) ?: return
+        save(saved.copy(unsent = (saved.unsent.filterNot(new::sameAs) + new).takeLast(MOST_UNSENT)))
+        if (playback.stage == Playback.Stage.GOING && !playback.paused && System.currentTimeMillis() - sentAt < 3 * 60_000) return
+        sentAt = System.currentTimeMillis()
+        // Left for the next sync if it can't be sent now.
+        scope.launch { try { turn.withLock { saved.profile?.let { send(it) } } } catch (e: SourceException) { log.failed(null, Step.ACCOUNT, null, e.fault, e.code) } }
+    }
+
+    private suspend fun send(profile: Int) {
+        val mine = saved.unsent
+        if (mine.isEmpty()) return
+        val theirs = ask { api.progress(it, profile, mine.minOf { m -> m.at } - 1) }
+        val news = NuvioProgressReader.toSend(mine, theirs)
+        if (news.isNotEmpty()) ask { api.push(it, profile, news) }
+        // What was watched meanwhile is still to go.
+        save(saved.copy(unsent = saved.unsent - mine.toSet()))
+    }
+
     /** What was brought over stays. */
     fun signOut() {
         val session = saved.session ?: return
@@ -117,6 +143,7 @@ class NuvioAccount(context: Context, private val scope: CoroutineScope, private 
 
     private suspend fun bring() {
         val profile = saved.profile ?: return
+        send(profile)
         val (added, failed) = bringAddons(profile)
         val library = ask { api.library(it, profile) }
         save(saved.copy(library = Merge.list(library)))
@@ -177,5 +204,5 @@ class NuvioAccount(context: Context, private val scope: CoroutineScope, private 
         save(saved.copy(sound = sound ?: saved.sound, subtitles = subtitles ?: saved.subtitles))
     }
 
-    private companion object { const val MOST = 25 }
+    private companion object { const val MOST = 25; const val MOST_UNSENT = 100 }
 }

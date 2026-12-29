@@ -14,6 +14,7 @@ import io.github.shoalapps.cuttlecinema.data.Episodes
 import io.github.shoalapps.cuttlecinema.data.ErrorLog
 import io.github.shoalapps.cuttlecinema.data.Fault
 import io.github.shoalapps.cuttlecinema.data.Merge
+import io.github.shoalapps.cuttlecinema.data.Playback
 import io.github.shoalapps.cuttlecinema.data.Skip
 import io.github.shoalapps.cuttlecinema.data.SkipTimes
 import io.github.shoalapps.cuttlecinema.data.Source
@@ -26,6 +27,7 @@ import io.github.shoalapps.cuttlecinema.data.Version
 import io.github.shoalapps.cuttlecinema.data.Watching
 import io.github.shoalapps.cuttlecinema.torrent.TorrentEngine
 import io.github.shoalapps.cuttlecinema.data.WatchList
+import io.github.shoalapps.cuttlecinema.data.WatchSync
 import java.time.LocalDate
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -37,7 +39,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** What's open in the player sheet: the title, its episodes and versions, and the playback itself. */
-class PlayerModel(context: Context, private val scope: CoroutineScope, private val store: Store, private val log: ErrorLog, private val skipTimes: SkipTimes, startTorrents: () -> TorrentEngine) : MpvEngine.Events {
+class PlayerModel(context: Context, private val scope: CoroutineScope, private val store: Store, private val log: ErrorLog, private val skipTimes: SkipTimes, private val sync: WatchSync, startTorrents: () -> TorrentEngine) : MpvEngine.Events {
     // ---------------- The sheet, as in CuttleTube ----------------
     /** 0 is the mini player, 1 is the open page. */
     val expand = Animatable(0f)
@@ -88,14 +90,14 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
     val positionMs get() = engine?.positionMs ?: 0
     val durationMs get() = engine?.durationMs ?: 0
     val bufferedMs get() = engine?.bufferedMs ?: 0
-    val buffering get() = playWhenFound || findingTorrent || engine?.buffering == true
+    val buffering get() = playWhenFound || findingTorrent || starting || engine?.buffering == true
     /** The last picture, while the next one is on its way. */
     val heldFrame get() = engine?.held
     val firstFrame get() = engine?.firstFrame == true
     val speed get() = engine?.speed ?: 1f
     val tracks get() = engine?.tracks.orEmpty()
     val paused get() = engine?.paused ?: true
-    val opening get() = findingTorrent || engine?.opening == true
+    val opening get() = findingTorrent || starting || engine?.opening == true
 
     // ---------------- Torrents ----------------
     private val torrentEngine = lazy(startTorrents)
@@ -462,6 +464,7 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
         // Changing version part way through carries on from the same place.
         val at = if (playing != null && positionMs > 0 && !finished) positionMs else resume?.positionMs ?: 0
         savePosition()
+        tellStopped()
         finished = false
         playWhenFound = false
         playing = next
@@ -471,7 +474,13 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
         subtitles = next.subtitles
         if (next.torrent) letTorrentGo() else stopTorrent()
         torrentProblem = null
-        if (next.torrent) playTorrent(next, at) else player.play(next.url, next.headers, at, wishes())
+        startJob?.cancel()
+        starting = false
+        when {
+            next.torrent -> playTorrent(next, at)
+            next.own != null -> playOwn(next, at)
+            else -> player.play(next.url, next.headers, at, wishes())
+        }
         subtitleJob?.cancel()
         subtitlesPicked = false
         subtitleJob = scope.launch {
@@ -488,6 +497,22 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
         }
     }
 
+    private var startJob: Job? = null
+    /** Letting a media server know, before there's anything to give the player. */
+    private var starting by mutableStateOf(false)
+
+    private fun playOwn(version: Version, at: Long) {
+        engine?.stop()
+        val source = versions.firstOrNull { s -> s.versions.any { it == version } }?.source
+        starting = true
+        startJob = scope.launch {
+            // It may still play when the server can't say more about it. If not, the player says so.
+            val link = try { source?.start(version) } catch (e: SourceException) { null }
+            starting = false
+            player.play(link ?: version.url, version.headers, at, wishes())
+        }
+    }
+
     /** Played to the end, so playing it again starts from the beginning. */
     private var finished = false
 
@@ -495,7 +520,7 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
         when {
             playing == null -> playFirst()
             // Nothing to pause yet, so it's called off.
-            findingTorrent -> stopPlayback()
+            findingTorrent || starting -> stopPlayback()
             isPlaying || (opening && !paused) -> { player.pause(); savePosition() }
             // Finished, or failed: start the same version again.
             !player.loaded && !opening -> playing?.let(::play)
@@ -551,16 +576,38 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
     fun savePosition() {
         val title = title ?: return
         if (engine?.loaded != true) return
+        tell()
         if (episodeKey != null && WatchList.finished(positionMs, durationMs)) return moveOn(title, nextEpisode)
         store.watched(Watching(title, episodeKey, episode?.label.orEmpty(), positionMs, durationMs))
     }
 
+    /** What was last said about what's playing. */
+    private var told: Playback? = null
+
+    private fun tell() {
+        val version = playing ?: return
+        val title = title ?: return
+        if (durationMs <= 0 || finished) return
+        val source = versions.firstOrNull { s -> s.versions.any { it == version } }?.source ?: told?.takeIf { it.version == version }?.source
+        val stage = if (told?.version == version) Playback.Stage.GOING else Playback.Stage.STARTED
+        told = Playback(title, episode, source, version, positionMs, durationMs, paused, stage).also(sync::tell)
+    }
+
+    private fun tellStopped(atEnd: Boolean = false) {
+        val last = told ?: return
+        told = null
+        sync.tell(last.copy(stage = Playback.Stage.STOPPED, positionMs = if (atEnd) last.durationMs else last.positionMs))
+    }
+
     private fun stopPlayback(keepTorrent: Boolean = false) {
         savePosition()
+        tellStopped()
         saver?.cancel()
         subtitleJob?.cancel()
         forgetNext()
         if (keepTorrent) letTorrentGo() else stopTorrent()
+        startJob?.cancel()
+        starting = false
         torrentProblem = null
         torrentAsk = null
         clearSkips()
@@ -587,6 +634,7 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
 
     override fun onEnded() {
         finished = true
+        tellStopped(atEnd = true)
         saver?.cancel()
         val next = nextEpisode
         title?.let { moveOn(it, next) }

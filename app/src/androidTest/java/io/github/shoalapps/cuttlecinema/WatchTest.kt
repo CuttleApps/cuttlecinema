@@ -62,6 +62,9 @@ class WatchTest {
             .setHeader("Content-Range", "bytes $from-${film.size - 1}/${film.size}").setBody(part)
     }
 
+    /** What the app sent to be kept, in order. */
+    private val sent = java.util.concurrent.CopyOnWriteArrayList<Pair<String, String>>()
+
     @Before fun start() {
         val answers = mapOf(
             "/alpha/manifest.json" to """{"id":"alpha","name":"Alpha","version":"1.0.0","description":"A test add-on","types":["movie","series"],"idPrefixes":["tt"],"resources":["catalog","meta","stream"],
@@ -97,10 +100,14 @@ class WatchTest {
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val path = request.path.orEmpty()
+                if (request.method == "POST") sent += path to request.body.clone().readUtf8()
                 return when {
                     path == "/film.mkv" -> video(request)
                     // Only for whoever is signed in, so the player has to say so too.
                     path.startsWith("/home/Videos/f1/stream") -> if ("shed-token" in request.getHeader("Authorization").orEmpty()) video(request) else MockResponse().setResponseCode(401)
+                    path.startsWith("/home/Sessions/Playing") || path.endsWith("/sync_push_watch_progress") -> MockResponse().setResponseCode(204)
+                    path.startsWith("/home/Items/f1/PlaybackInfo") -> json("""{"PlaySessionId":"p1"}""")
+                    path.startsWith("/home/UserItems/Resume") -> json("""{"Items":[]}""")
                     path.startsWith("/home/Items?") -> json("""{"Items":[{"Id":"f1","Name":"Boathouse","Type":"Movie","ProductionYear":2019,"Overview":"Two brothers mend a boat.",
                         "MediaSources":[{"Id":"m1","Name":"The good copy","Size":2500000,"MediaStreams":[{"Type":"Video","Codec":"hevc","Width":640,"Height":360}]}]}],"TotalRecordCount":1}""")
                     path == "/beta/catalog/movie/slow.json" -> json("""{"metas":[]}""").setHeadersDelay(30, TimeUnit.SECONDS)
@@ -379,6 +386,9 @@ class WatchTest {
         instrumentation.runOnMainSync { player.playFirst() }
         compose.waitUntil(20_000) { player.positionMs > 1_000 }
         waitForPicture("from a media server")
+        instrumentation.runOnMainSync { player.seekTo(12_000); player.close() }
+        compose.waitUntil(10_000) { sent.any { it.first == "/home/Sessions/Playing/Stopped" } }
+        assertEquals("/home/Sessions/Playing", sent.map { it.first }.first { it.startsWith("/home/Sessions") })
         val kept = File(instrumentation.targetContext.dataDir, "shared_prefs").listFiles().orEmpty()
         assertTrue(kept.none { "hunter2" in it.readText() })
         assertTrue("shed" !in AppGraph.log.text("", AppGraph.store.sources.value.map { it.source }).lowercase())
@@ -403,6 +413,15 @@ class WatchTest {
         // The finished episode leads to the next one, and the film can be carried on with.
         assertEquals(listOf("1:2" to true, null to false), AppGraph.store.watching.value.map { it.episodeKey to it.isNext })
         assertEquals(listOf("Low Water"), AppGraph.nuvio.library.map { it.name })
+        // What's watched here goes back, and that's the only thing that's ever written there.
+        instrumentation.runOnMainSync { player.open(AppGraph.store.watching.value.first().title); player.playFirst() }
+        compose.waitUntil(20_000) { player.positionMs > 500 }
+        instrumentation.runOnMainSync { player.seekTo(15_000) }
+        compose.waitUntil(10_000) { player.positionMs > 15_500 }
+        instrumentation.runOnMainSync { player.pause(); player.close() }
+        compose.waitUntil(10_000) { sent.any { it.first.endsWith("/sync_push_watch_progress") } }
+        assertTrue(sent.last { it.first.endsWith("/sync_push_watch_progress") }.second.contains("\"content_id\":\"tt0000009\",\"content_type\":\"series\",\"video_id\":\"tt0000009:1:2\",\"season\":1,\"episode\":2"))
+        assertEquals(setOf("sync_push_watch_progress"), sent.map { it.first.substringAfterLast('/') }.filter { "push" in it || "delete" in it }.toSet())
         // Nothing of the password is left on the phone.
         val kept = File(instrumentation.targetContext.dataDir, "shared_prefs").listFiles().orEmpty()
         assertTrue(kept.none { "hunter2" in it.readText() || "me@example.com" in it.readText() })
