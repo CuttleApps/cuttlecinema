@@ -141,6 +141,7 @@ class WatchTest {
                     path.startsWith("/home/Items?") -> json("""{"Items":[{"Id":"f1","Name":"Boathouse","Type":"Movie","ProductionYear":2019,"Overview":"Two brothers mend a boat.",
                         "MediaSources":[{"Id":"m1","Name":"The good copy","Size":2500000,"MediaStreams":[{"Type":"Video","Codec":"hevc","Width":640,"Height":360}]}]}],"TotalRecordCount":1}""")
                     path == "/beta/catalog/movie/slow.json" -> json("""{"metas":[]}""").setHeadersDelay(30, TimeUnit.SECONDS)
+                    path.endsWith("/sync_pull_watch_progress") && elsewhere != null -> json(elsewhere!!)
                     path in answers -> json(answers.getValue(path))
                     else -> MockResponse().setResponseCode(if ("broken" in path) 500 else 404)
                 }
@@ -700,6 +701,49 @@ class WatchTest {
         val kept = kept()
         assertTrue(kept.none { "hunter2" in it.readText() })
         assertTrue("shed" !in AppGraph.log.text("", AppGraph.store.sources.value.map { it.source }).lowercase())
+    }
+
+    /** What Nuvio says of what was watched, once that's something new. */
+    @Volatile private var elsewhere: String? = null
+
+    /** Nobody presses anything: coming back to the app is enough, and what couldn't be sent goes later. */
+    @Test fun nuvioSyncsByItself() {
+        val account = AppGraph.nuvio
+        val app = instrumentation.targetContext
+        fun pushes() = sent.count { it.first.endsWith("/sync_push_watched_items") }
+        instrumentation.runOnMainSync { account.signIn("me@example.com", "hunter2") }
+        compose.waitUntil(15_000) { account.profiles.size == 2 }
+        instrumentation.runOnMainSync { account.choose(account.profiles[1]) }
+        compose.waitUntil(15_000) { account.syncedAt > 0 && !account.busy }
+        account.gapMs = 0
+        try {
+            // Watched on another device meanwhile.
+            elsewhere = """[{"content_id":"tt0000010","content_type":"series","season":1,"episode":3,"position":12000,"duration":60000,"last_watched":${System.currentTimeMillis()}}]"""
+            shell("input keyevent KEYCODE_HOME")
+            Thread.sleep(1_500)
+            shell("am start -n ${app.packageName}/${MainActivity::class.java.name}")
+            compose.waitUntil(15_000) { AppGraph.store.watching.value.firstOrNull()?.let { it.title.name == "Deep Quay" && it.episodeKey == "1:3" && it.positionMs == 12_000L } == true }
+
+            // Nuvio can't be reached, so this waits for Android to call.
+            val jobs = app.getSystemService(android.app.job.JobScheduler::class.java)
+            val title = AppGraph.store.watching.value.first().title
+            silent = true
+            instrumentation.runOnMainSync { account.marked(title, listOf(io.github.shoalapps.cuttlecinema.data.Episode("1:1", 1, 1, "Part 1")), true) }
+            compose.waitUntil(15_000) { jobs.allPendingJobs.size == 2 }
+            val before = pushes()
+            silent = false
+            shell("cmd jobscheduler run -f ${app.packageName} 1")
+            compose.waitUntil(15_000) { pushes() > before }
+
+            // Turned off, it leaves Nuvio alone.
+            instrumentation.runOnMainSync { account.syncByItself(false) }
+            assertEquals(0, jobs.allPendingJobs.size)
+            Thread.sleep(1_000)
+            val asks = asked.count { "/nuvio/" in it }
+            instrumentation.runOnMainSync { AppGraph.sync.refreshIfOld() }
+            Thread.sleep(1_500)
+            assertEquals(asks, asked.count { "/nuvio/" in it })
+        } finally { account.gapMs = 60_000 }
     }
 
     @Test fun nuvioBringsOverWhatIsThere() {

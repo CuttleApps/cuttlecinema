@@ -60,7 +60,11 @@ object AppGraph {
     val skipTimes by lazy { SkipTimes(client, log) }
     val servers by lazy { MediaServers(client, log) }
     val nuvioApi by lazy { NuvioApi(http) }
-    val nuvio by lazy { NuvioAccount(app, scope, nuvioApi, store, client, log) }
+    val nuvio by lazy { NuvioAccount(app, scope, nuvioApi, store, client, log, object : NuvioAccount.Device {
+        override val online get() = SyncJob.online(app)
+        override fun later() = SyncJob.soon(app)
+        override fun keepUp(on: Boolean) = SyncJob.keepUp(app, on)
+    }) }
     val sync by lazy { WatchSync(scope, store, nuvio) }
     val catalogues by lazy { Catalogues(scope, store, kept) }
     val kept by lazy { Kept(File(app.cacheDir, "kept")) }
