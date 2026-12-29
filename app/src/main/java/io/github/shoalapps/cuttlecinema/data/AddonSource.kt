@@ -74,13 +74,22 @@ class AddonSource(val manifest: Manifest, private val client: AddonClient, priva
         return ask(Step.DETAILS, "meta", title.type, id) { AddonParser.page(it, title.type, key) }
     }
 
+    private fun kinds(title: Title, episode: Episode?) = listOf(title.type, if (episode != null) "series" else "movie").distinct()
+
     /** Every way to ask for something, best first. Some lists have kinds of their own, such as "anime", that other add-ons only know as shows. */
     private fun asks(resource: String, title: Title, episode: Episode?): List<Pair<String, String>> =
-        listOf(title.type, if (episode != null) "series" else "movie").distinct().flatMap { type ->
+        kinds(title, episode).flatMap { type ->
             videoIds(title, episode).filter { manifest.answers(resource, type, it) }.map { type to it }
         }
 
     override fun versionsKey(title: Title, episode: Episode?) = asks("stream", title, episode).joinToString("\n") { (type, id) -> "$type $id" }.ifEmpty { null }
+
+    override fun missingIds(title: Title, episode: Episode?): List<String>? {
+        if (asks("stream", title, episode).isNotEmpty()) return null
+        val kinds = kinds(title, episode)
+        return manifest.resources.filter { r -> r.name == "stream" && (r.types.isEmpty() || r.types.any(kinds::contains)) }
+            .flatMap { it.idPrefixes }.distinct().ifEmpty { null }
+    }
 
     override suspend fun versions(title: Title, episode: Episode?): List<Version> {
         val asks = asks("stream", title, episode)

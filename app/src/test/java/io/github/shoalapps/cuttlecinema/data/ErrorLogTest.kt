@@ -92,4 +92,21 @@ class ErrorLogTest {
         repeat(1000) { log.failed("a", Step.LISTS, "movie", Fault.ERROR_CODE, code = it) }
         assertEquals(150, log.text("App", emptyList()).lines().count { "it answered with an error" in it })
     }
+
+    @Test fun saysWhichIdsDidNotMatch() {
+        val log = ErrorLog(null) { 0 }
+        val streams = AddonSource(AddonParser.manifest(base, """{"name":"Secret Films","types":["movie","series"],"resources":["stream"],"idPrefixes":["tt","secretfilms:"]}"""), AddonClient(OkHttpClient()), log)
+        val episode = Episode(listOf(Ref("other", "tmdb:5:1:2")), "Two", 1, 2)
+        val title = Title("anime", "The Long Tide", listOf(Ref("other", "tmdb:5")))
+        val takes = streams.missingIds(title, episode)!!
+        log.missingIds(streams.key, title.type, title.refs.map { it.id }, takes)
+        val shared = log.text("App", listOf(streams))
+        assertTrue(shared, "(has tmdb; takes imdb, its own)" in shared)
+        assertFalse(shared, "secret" in shared.lowercase())
+        // Known by its IMDb id it can be asked, and a source of films only is no fault for a show.
+        assertEquals(null, streams.missingIds(title.copy(imdb = "tt1234"), episode))
+        assertEquals("series tt1234:1:2", streams.versionsKey(title.copy(imdb = "tt1234"), episode))
+        val films = AddonSource(AddonParser.manifest(base, """{"name":"F","types":["movie"],"resources":["stream"],"idPrefixes":["tt"]}"""), AddonClient(OkHttpClient()), log)
+        assertEquals(null, films.missingIds(title, episode))
+    }
 }

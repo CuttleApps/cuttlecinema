@@ -221,6 +221,8 @@ private fun LazyListScope.sourceVersions(vm: PlayerModel, entry: SourceVersions)
     if (entry.problem != null) item(key = "p$key") {
         Note(entry.problem)
         TextButton(onClick = { vm.retry(entry) }, modifier = Modifier.padding(horizontal = 4.dp)) { Text("Try again") }
+    } else if (entry.unasked) item(key = "a$key") {
+        Note("This source couldn't be asked. It finds titles by a kind of id that your other sources don't give for this one.")
     } else if (entry.versions.isEmpty()) item(key = "n$key") { Note("Has no streams for this.") }
     if (unsupported > 0) item(key = "u$key") {
         val torrents = entry.versions.count { it.torrent && !vm.usable(it) }

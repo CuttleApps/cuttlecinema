@@ -38,6 +38,11 @@ interface Source {
 
     /** The same, for [versions]. */
     fun versionsKey(title: Title, episode: Episode?): String?
+    /**
+     * Has streams for this kind of title but can't ask for this one, because it only takes ids that
+     * nobody gave. What it takes, for the error log, or null when that isn't what's wrong.
+     */
+    fun missingIds(title: Title, episode: Episode?): List<String>? = null
     suspend fun versions(title: Title, episode: Episode?): List<Version>
 
     /** Subtitles kept apart from the versions themselves. */

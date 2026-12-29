@@ -79,4 +79,14 @@ class AddonParserTest {
         val good = AddonParser.versions("""{"streams":[{"infoHash":"$hash","fileIdx":3,"sources":["tracker:udp://t.example:80"],"behaviorHints":{"filename":"E3.mkv"}}]}""").single()
         assertEquals(Version("", "", Version.Kind.PLAY, "magnet:?xt=urn:btih:$hash&tr=udp%3A%2F%2Ft.example%3A80", filename = "E3.mkv", torrent = true, fileIndex = 3), good)
     }
+
+    @Test fun findsTheImdbIdWhereverItIs() {
+        fun imdb(meta: String) = AddonParser.page("""{"meta":{"id":"tmdb:5","type":"series","name":"Show",$meta}}""", "series", "src")!!.title.imdb
+        assertEquals("tt77", imdb(""""links":[{"name":"8.1","category":"imdb","url":"https://www.imdb.com/title/tt77/"}]"""))
+        assertEquals("tt77", imdb(""""videos":[{"id":"tt77:1:1"},{"id":"tt77:1:2"}]"""))
+        assertNull(imdb(""""videos":[{"id":"tt77:1:1"},{"id":"tt78:1:1"}]"""))
+        assertNull(imdb(""""videos":[{"id":"tmdb:5:1:1"}]"""))
+        // A link to something else isn't this title.
+        assertNull(imdb(""""links":[{"name":"Similar","category":"similar","url":"https://imdb.com/title/tt1"}]"""))
+    }
 }

@@ -269,7 +269,11 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
             val sent = pages[source.key]?.episodes?.firstOrNull { it.key == episode?.key }?.versions.orEmpty()
             val known = before[source.key]
             when {
-                ask == null -> if (sent.isEmpty()) null else SourceVersions(source, null, sent)
+                ask == null && sent.isEmpty() -> source.takeIf { !loadingPage }?.missingIds(title, episode)?.let { takes ->
+                    log.missingIds(source.key, title.type, listOfNotNull(title.imdb) + title.refs.map { it.id } + episode?.refs.orEmpty().map { it.id }, takes)
+                    SourceVersions(source, null, unasked = true)
+                }
+                ask == null -> SourceVersions(source, null, sent)
                 known?.ask == ask -> known
                 else -> SourceVersions(source, ask, sent, loading = true).also { asks += it }
             }
@@ -433,4 +437,6 @@ data class SourceVersions(
     val versions: List<Version> = emptyList(),
     val loading: Boolean = false,
     val problem: String? = null,
+    /** Couldn't be asked, because nobody gave an id it knows this by. */
+    val unasked: Boolean = false,
 )
