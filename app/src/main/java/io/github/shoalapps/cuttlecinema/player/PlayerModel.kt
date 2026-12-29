@@ -7,6 +7,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import io.github.shoalapps.cuttlecinema.data.Alike
 import io.github.shoalapps.cuttlecinema.data.SourceException
 import io.github.shoalapps.cuttlecinema.data.Episode
 import io.github.shoalapps.cuttlecinema.data.ErrorLog
@@ -164,12 +165,65 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
         }
     }
 
-    private fun stopTorrent() {
+    // ---------------- Getting the next episode ready ----------------
+    /** What the sources have for the next episode, and the one of those to play. */
+    private class Next(val key: String, val versions: List<SourceVersions>, val pick: Version)
+    private var next: Next? = null
+    private var nextFor: String? = null
+    private var nextJob: Job? = null
+    /** Picked ahead of time, and played as soon as its episode is opened. */
+    private var picked: Version? = null
+
+    /** Called every so often while something plays. Near the end, it finds the next episode and saves its start. */
+    private fun getNextReady() {
+        val title = title ?: return
+        val now = playing ?: return
+        val episode = nextEpisode ?: return
+        if (durationMs <= 0 || durationMs - positionMs > READY_MS || nextFor == episode.key || !store.settings.value.autoplayNext) return
+        nextFor = episode.key
+        val from = versions.firstOrNull { s -> s.versions.any { it == now } }?.source?.key
+        val sources = store.sources.value.map { it.source }
+        nextJob = scope.launch {
+            val about = about(title, episode, sources)
+            val found = sources.mapNotNull { source ->
+                val ask = source.versionsKey(about, episode)
+                val sent = pages[source.key]?.episodes?.firstOrNull { it.key == episode.key }?.versions.orEmpty()
+                if (ask == null) return@mapNotNull if (sent.isEmpty()) null else SourceVersions(source, null, sent)
+                try { SourceVersions(source, ask, (sent + source.versions(about, episode)).distinct()) } catch (e: SourceException) { null }
+            }
+            fun playable(s: SourceVersions) = s.versions.filter { it.kind == Version.Kind.PLAY && usable(it) }
+            // The same add-on first: another's could be another cut or language.
+            val pick = Alike.pick(now, found.filter { it.source.key == from }.flatMap(::playable)) ?: Alike.pick(now, found.flatMap(::playable)) ?: return@launch
+            next = Next(episode.key, found, pick)
+            if (pick.torrent && now.torrent && !wrongNetwork()) torrents.prepare(pick.url, pick.fileIndex, pick.filename)
+        }
+    }
+
+    private fun forgetNext() {
+        nextJob?.cancel()
+        next = null
+        nextFor = null
+    }
+
+    /** Knowing the network before the first tap saves the wait for it. Nothing is downloaded by this. */
+    private fun warmUpTorrents() {
+        if (torrentEngine.isInitialized() || !torrentsOn || !store.settings.value.torrentNoticeRead || wrongNetwork()) return
+        if (versions.none { s -> s.versions.any { it.torrent } }) return
+        scope.launch { try { torrents.warmUp() } catch (e: CancellationException) { throw e } catch (e: Throwable) { /* Playing one says what's wrong. */ } }
+    }
+
+    /** Another torrent is about to be opened, which lets go of this one itself and keeps what it can use. */
+    private fun letTorrentGo() {
         torrentWatch?.cancel()
+        torrentJob?.cancel()
+        torrentJob = null
         findingTorrent = false
         torrentStatus = null
+    }
+
+    private fun stopTorrent() {
         val job = torrentJob
-        torrentJob = null
+        letTorrentGo()
         if (!torrentEngine.isInitialized()) { job?.cancel(); return }
         val before = torrentStop
         torrentStop = scope.launch { job?.cancel(); before?.join(); torrents.stop() }
@@ -283,9 +337,12 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
 
     fun choose(next: Episode) {
         if (next.key == episodeKey) return
-        stopPlayback()
+        val ready = this.next?.takeIf { it.key == next.key }
+        // The torrent engine keeps what it has of the next one if that's opened before it's told to stop.
+        stopPlayback(keepTorrent = ready?.pick?.torrent == true)
         clearVersions()
         episodeKey = next.key
+        if (ready != null) { versions = ready.versions; picked = ready.pick }
         findVersions()
     }
 
@@ -298,6 +355,7 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
         versions = emptyList()
         subtitles = emptyList()
         playWhenFound = false
+        picked = null
     }
 
     private fun clear() {
@@ -322,10 +380,7 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
         val before = versions.associateBy { it.source.key }
         val asks = mutableListOf<SourceVersions>()
         val sources = store.sources.value.map { it.source }
-        // A cut of a show numbers its episodes in its own way, so the show's number would find the wrong ones.
-        // It's only worth a try when nobody can be asked by the ids it came with.
-        val sure = title.copy(linkedImdb = null)
-        val about = if (episode != null && sources.any { it.versionsKey(sure, episode) != null }) sure else title
+        val about = about(title, episode, sources)
         versions = sources.mapNotNull { source ->
             val ask = source.versionsKey(about, episode)
             // Sent along with the details, so there's nothing to wait for.
@@ -349,11 +404,21 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
                 } catch (e: SourceException) { entry.copy(problem = e.message, loading = false) }
                 versions = versions.map { if (it.source.key == entry.source.key) answer else it }
                 playIfWaiting()
+                warmUpTorrents()
             }
         }
         findSkips()
         if (versions.isEmpty() && !loadingPage) log.failed(null, Step.VERSIONS, title.type, Fault.NO_ADDON)
         playIfWaiting()
+    }
+
+    /**
+     * A cut of a show numbers its episodes in its own way, so the show's number would find the wrong ones.
+     * It's only worth a try when nobody can be asked by the ids it came with.
+     */
+    private fun about(title: Title, episode: Episode?, sources: List<Source>): Title {
+        val sure = title.copy(linkedImdb = null)
+        return if (episode != null && sources.any { it.versionsKey(sure, episode) != null }) sure else title
     }
 
     /** Why nothing was asked for streams. */
@@ -371,6 +436,7 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
     /** Something sent from a site starts sooner than a torrent, so torrents only come first when that's all there is. */
     private fun firstPlayable(): Version? {
         val all = versions.flatMap { s -> s.versions.filter { it.kind == Version.Kind.PLAY && usable(it) } }
+        picked?.let { if (it in all) return it }
         return all.firstOrNull { !it.torrent } ?: all.firstOrNull()?.takeIf { !loadingVersions && !loadingPage }
     }
 
@@ -393,9 +459,11 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
         finished = false
         playWhenFound = false
         playing = next
+        picked = null
+        forgetNext()
         findSkips()
         subtitles = next.subtitles
-        stopTorrent()
+        if (next.torrent) letTorrentGo() else stopTorrent()
         torrentProblem = null
         if (next.torrent) playTorrent(next, at) else player.play(next.url, next.headers, at)
         subtitleJob?.cancel()
@@ -408,7 +476,7 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
         }
         saver?.cancel()
         saver = scope.launch {
-            while (isActive) { delay(10_000); if (isPlaying) savePosition() }
+            while (isActive) { delay(10_000); if (isPlaying) { savePosition(); getNextReady() } }
         }
     }
 
@@ -456,11 +524,12 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
         store.watched(Watching(title, episodeKey, episode?.label.orEmpty(), positionMs, durationMs))
     }
 
-    private fun stopPlayback() {
+    private fun stopPlayback(keepTorrent: Boolean = false) {
         savePosition()
         saver?.cancel()
         subtitleJob?.cancel()
-        stopTorrent()
+        forgetNext()
+        if (keepTorrent) letTorrentGo() else stopTorrent()
         torrentProblem = null
         torrentAsk = null
         clearSkips()
@@ -488,12 +557,15 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
     override fun onEnded() {
         finished = true
         saver?.cancel()
-        stopTorrent()
         title?.let(store::forget)
-        // The next episode is lined up but waits for a tap: its first version isn't always the kind that was playing.
-        nextEpisode?.let(::choose)
+        val next = nextEpisode ?: return stopTorrent()
+        choose(next)
+        if (store.settings.value.autoplayNext) playFirst()
     }
 }
+
+/** How long before the end the next episode is looked for. */
+private const val READY_MS = 5 * 60_000L
 
 /** What one source has to watch. */
 data class SourceVersions(

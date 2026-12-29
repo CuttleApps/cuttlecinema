@@ -209,6 +209,7 @@ object AddonParser {
             }.toMap(),
             subtitles = subtitleLinks(o),
             filename = hints?.text("filename"),
+            group = hints?.text("bingeGroup"),
             videoHash = hints?.text("videoHash"),
             videoSize = hints?.text("videoSize")?.toLongOrNull(),
         )
