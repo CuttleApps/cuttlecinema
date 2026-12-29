@@ -16,6 +16,9 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -26,6 +29,9 @@ import io.github.shoalapps.common.expressive.SettingsToggle
 import io.github.shoalapps.common.expressive.settingsGroup
 import io.github.shoalapps.cuttlecinema.AppGraph
 import io.github.shoalapps.cuttlecinema.BuildConfig
+import io.github.shoalapps.cuttlecinema.player.Tracks
+import io.github.shoalapps.cuttlecinema.ui.components.AS_THE_FILE_HAS_IT
+import io.github.shoalapps.cuttlecinema.ui.components.LanguagePicker
 import io.github.shoalapps.cuttlecinema.ui.components.LocalBottomPadding
 import io.github.shoalapps.cuttlecinema.ui.components.listPadding
 import io.github.shoalapps.cuttlecinema.ui.components.openExternal
@@ -37,6 +43,13 @@ fun SettingsScreen(onBack: () -> Unit, onLog: () -> Unit) {
     val settings by AppGraph.store.settings.collectAsState()
     val context = LocalContext.current
     val update = AppGraph.store::updateSettings
+    var picking by remember { mutableStateOf<String?>(null) }
+    picking?.let { what ->
+        val sound = what == "Sound"
+        LanguagePicker(what, if (sound) settings.soundLanguage else settings.subtitleLanguage, { code ->
+            update { s -> if (sound) s.copy(soundLanguage = code) else s.copy(subtitleLanguage = code) }
+        }) { picking = null }
+    }
     Scaffold(
         contentWindowInsets = WindowInsets(0),
         topBar = {
@@ -63,6 +76,12 @@ fun SettingsScreen(onBack: () -> Unit, onLog: () -> Unit) {
                     val steps = listOf(5, 10, 15, 30)
                     SettingsChoices("Double tap to skip", null, steps.map { s -> "${s}s" }, steps.indexOf(settings.doubleTapSeconds), it) { i -> update { s -> s.copy(doubleTapSeconds = steps[i]) } }
                 }
+            }
+            settingsGroup("Languages") {
+                fun name(code: String) = if (code.isEmpty()) AS_THE_FILE_HAS_IT else Tracks.languageName(code)
+                row { SettingsLink("Sound", name(settings.soundLanguage), it) { picking = "Sound" } }
+                row { SettingsLink("Subtitles", name(settings.subtitleLanguage), it) { picking = "Subtitles" } }
+                row { SettingsChoices("Show subtitles", "If foreign shows them when the sound is in another language. Your add-ons are asked when the file has none.", listOf("Always", "If foreign", "Never"), settings.subtitles, it) { i -> update { s -> s.copy(subtitles = i) } } }
             }
             settingsGroup("Skipping") {
                 row { SettingsToggle("Skip buttons", "For intros, recaps and credits, where someone has timed them. Asks introdb.app about what you play.", settings.skipButtons, it) { on -> update { s -> s.copy(skipButtons = on) } } }

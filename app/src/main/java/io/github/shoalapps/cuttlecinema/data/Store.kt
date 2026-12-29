@@ -22,6 +22,11 @@ data class Settings(
     val autoSkip: Boolean = false,
     /** Goes on to the next episode when one ends. */
     val autoplayNext: Boolean = true,
+    /** Two-letter codes. Blank leaves the choice to the file. */
+    val soundLanguage: String = "",
+    val subtitleLanguage: String = "",
+    /** 0 always shows them, 1 only when the sound is in another language, 2 never. */
+    val subtitles: Int = 0,
     val torrents: Boolean = true,
     val torrentsOnMobileData: Boolean = false,
     /** Has read what playing a torrent means. */

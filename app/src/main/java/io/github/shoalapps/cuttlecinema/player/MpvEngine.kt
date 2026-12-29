@@ -133,7 +133,10 @@ class MpvEngine(private val context: Context, private val events: Events) : MPVL
 
     // ---------------- Playing ----------------
 
-    fun play(url: String, headers: Map<String, String>, startMs: Long) {
+    /** What to start with, where the file has it. */
+    data class Wishes(val sound: String = "", val subtitles: String = "", val mode: Int = 0)
+
+    fun play(url: String, headers: Map<String, String>, startMs: Long, wishes: Wishes = Wishes()) {
         // The player only opens web addresses, whatever an add-on sends.
         require(url.startsWith("https://", true) || url.startsWith("http://", true))
         hold()
@@ -155,7 +158,11 @@ class MpvEngine(private val context: Context, private val events: Events) : MPVL
             mpv.command(arrayOf("change-list", "http-header-fields", "append", "$k: $v"))
         }
         // Subtitles chosen for the last thing would otherwise carry over to this one.
-        mpv.setPropertyString("sid", "auto")
+        mpv.setPropertyString("alang", if (wishes.sound.isEmpty()) "" else Languages.spellings(wishes.sound))
+        mpv.setPropertyString("slang", if (wishes.subtitles.isEmpty()) "" else Languages.spellings(wishes.subtitles))
+        // Signs and songs in the sound's own language still show, where a file marks them.
+        mpv.setPropertyString("subs-with-matching-audio", if (wishes.mode == 1) "forced" else "yes")
+        mpv.setPropertyString("sid", if (wishes.mode == 2) "no" else "auto")
         mpv.setPropertyString("aid", "auto")
         mpv.command(arrayOf("loadfile", url, "replace", "-1", "start=${startMs / 1000.0}"))
         resume()
