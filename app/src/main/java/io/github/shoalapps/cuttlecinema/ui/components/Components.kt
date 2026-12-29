@@ -245,6 +245,17 @@ private fun PosterSkeletons() {
     }
 }
 
+/** Films and shows saved in someone's Nuvio library. */
+@Composable
+fun LibraryShelf(titles: List<Title>, onTitle: (Title) -> Unit) {
+    Column(Modifier.fillMaxWidth().testTag("library")) {
+        SectionHeader("Your library", "Nuvio")
+        LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            itemsIndexed(titles, key = { _, t -> t.key }) { i, t -> PosterCard(t, { onTitle(t) }, Modifier.width(PosterWidth).staggeredReveal(i)) }
+        }
+    }
+}
+
 /** Films and episodes you're part way through, or the episodes that come [next], from every source. */
 @Composable
 fun CarryOnRow(watching: List<Watching>, next: Boolean = false, onOpen: (Watching) -> Unit) {

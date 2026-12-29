@@ -1,0 +1,75 @@
+package io.github.shoalapps.cuttlecinema.data
+
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** The answers are the ones Nuvio's guide gives as examples. */
+class ApiOfNuvioTest {
+    private val server = MockWebServer()
+    private val api = NuvioApi(OkHttpClient()) { 1_000 }.also { it.base = server.url("/").toString().removeSuffix("/") }
+    private val session = NuvioSession("access", "refresh", 0)
+    private fun answer(text: String, code: Int = 200) = server.enqueue(MockResponse().setResponseCode(code).setBody(text))
+    @After fun stop() = server.shutdown()
+
+    @Test fun signsInAndRenews() = runBlocking {
+        answer("""{"access_token":"a1","token_type":"bearer","expires_in":3600,"refresh_token":"r1","user":{"id":"u"}}""")
+        assertEquals(NuvioSession("a1", "r1", 3_601_000), api.signIn("me@example.com", "pass"))
+        val sent = server.takeRequest()
+        assertEquals("/auth/v1/token?grant_type=password", sent.path)
+        assertTrue(sent.getHeader("apikey")!!.startsWith("sb_publishable_"))
+        assertNull(sent.getHeader("Authorization"))
+        answer("""{"access_token":"a2","expires_in":3600,"refresh_token":"r2"}""")
+        assertEquals("a2", api.refresh(session).access)
+        assertEquals("""{"refresh_token":"refresh"}""", server.takeRequest().body.readUtf8())
+    }
+
+    @Test fun aWrongPasswordIsSaidPlainlyAndNeverRepeated() {
+        answer("""{"message":"Invalid login for hunter2"}""", 400)
+        val e = runCatching { runBlocking { api.signIn("me@example.com", "hunter2") } }.exceptionOrNull() as SourceException
+        assertEquals("Nuvio didn't accept that email and password.", e.message)
+        assertFalse("hunter2" in e.stackTraceToString())
+    }
+
+    @Test fun readsTheLibraryAndProgress() = runBlocking {
+        answer("""[{"content_id":"tmdb:550","content_type":"movie","name":"The Long Tide","poster":"https://x.example/p.jpg","release_info":"1968","imdb_rating":8.8,"genres":["Drama"],"addon_base_url":"https://catalog.example.com"},
+            {"content_id":"tt0000009","content_type":"series","name":"Harbour Lights","addon_base_url":null,"poster":null}]""")
+        val library = api.library(session, 2)
+        assertEquals(listOf(Ref("https://catalog.example.com", "tmdb:550"), Ref("nuvio", "tt0000009")), library.map { it.refs.single() })
+        assertEquals(listOf(null, "tt0000009"), library.map { it.imdb })
+        val sent = server.takeRequest()
+        assertEquals("Bearer access", sent.getHeader("Authorization"))
+        assertEquals("""{"p_profile_id":2,"p_limit":500,"p_offset":0}""", sent.body.readUtf8())
+
+        answer("""[{"content_id":"tmdb:550","content_type":"movie","season":null,"episode":null,"position":3600000,"duration":7920000,"last_watched":5},
+            {"content_id":"tt0000009","content_type":"series","season":1,"episode":1,"position":3400000,"duration":3480000,"last_watched":9}]""")
+        val (show, film) = api.progress(session, 1, 4)
+        assertEquals("""{"p_profile_id":1,"p_since_last_watched":4,"p_limit":200}""", server.takeRequest().body.readUtf8())
+        assertEquals(3_600_000, NuvioProgressReader.entry(film, library[0], emptyList(), "2026-12-29")!!.positionMs)
+        // That episode was finished, so the one after it is next.
+        val next = NuvioProgressReader.entry(show, library[1], listOf(1, 2).map { Episode(listOf(Ref("a", "$it")), "", 1, it) }, "2026-12-29")!!
+        assertEquals("1:2" to true, next.episodeKey to next.isNext)
+        assertNull(NuvioProgressReader.entry(show, library[1], emptyList(), "2026-12-29"))
+    }
+
+    @Test fun findsLanguagesWhateverTheyAreCalled() {
+        fun read(text: String) = NuvioApi.languagesIn(Json.parseToJsonElement(text))
+        assertEquals(null to "en", read("""{"theme":"dark","player_quality":"auto","subtitle_language":"en","auto_play_next":true}"""))
+        assertEquals("ja" to "en", read("""{"player":{"preferredAudioLanguage":"jpn","subtitles":{"secondaryLanguage":"fr","language":"English"}}}"""))
+        assertEquals(null to null, read("""{"preferred_audio_language":"device","subtitle_language":"none","app_language":"de"}"""))
+    }
+
+    @Test fun theLaterOfTwoPlacesStays() {
+        fun at(id: String, position: Long, at: Long) = Watching(Title("movie", id, listOf(Ref("a", id)), id), null, "", position, 100, at)
+        val merged = WatchList.merge(listOf(at("tt1", 10, 5), at("tt2", 10, 5)), listOf(at("tt1", 50, 4), at("tt2", 50, 6), at("tt3", 50, 1)))
+        assertEquals(listOf("tt2" to 50L, "tt1" to 10L, "tt3" to 50L), merged.map { it.title.name to it.positionMs })
+    }
+}

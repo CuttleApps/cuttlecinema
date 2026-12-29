@@ -104,6 +104,8 @@ data class Watching(
     val label: String,
     val positionMs: Long,
     val durationMs: Long,
+    /** When it was last watched. 0 for entries from before this was kept. */
+    val at: Long = 0,
 ) {
     /** Not started: the episode before it was finished. */
     val isNext get() = positionMs == 0L

@@ -2,4 +2,5 @@
 <full-backup-content>
     <!-- Sources often hold a password or key, so they never go into a cloud backup. -->
     <exclude domain="sharedpref" path="sources.xml" />
+    <exclude domain="sharedpref" path="nuvio.xml" />
 </full-backup-content>

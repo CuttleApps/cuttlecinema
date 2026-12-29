@@ -77,6 +77,13 @@ class WatchTest {
             "/skips/segments?imdb_id=tt0000009&season=1&episode=1" to """{"intro":{"start_ms":1000,"end_ms":20000},"recap":null,"outro":{"start_ms":25000,"end_ms":40000}}""",
             "/alpha/meta/movie/tt2.json" to """{"meta":{"id":"tt2","type":"movie","name":"Low Water","description":"Only shared as a torrent."}}""",
             "/alpha/stream/movie/tt2.json" to """{"streams":[{"name":"Shared copy","url":"magnet:?xt=urn:btih:${seed.infoHash().toHex()}&x.pe=127.0.0.1:16881"}]}""",
+            "/nuvio/auth/v1/token?grant_type=password" to """{"access_token":"a","expires_in":3600,"refresh_token":"r"}""",
+            "/nuvio/rest/v1/rpc/sync_pull_profiles" to """[{"profile_index":1,"name":"Main"},{"profile_index":2,"name":"Quay"}]""",
+            "/nuvio/rest/v1/addons?select=*&profile_id=eq.2&order=sort_order" to """[{"url":"${server.url("/alpha/manifest.json")}","enabled":true},{"url":"${server.url("/beta")}","enabled":false}]""",
+            "/nuvio/rest/v1/rpc/sync_pull_library" to """[{"content_id":"tt2","content_type":"movie","name":"Low Water"}]""",
+            "/nuvio/rest/v1/rpc/sync_pull_watch_progress" to """[{"content_id":"tt0000009","content_type":"series","season":1,"episode":1,"position":39000,"duration":40000,"last_watched":2},
+                {"content_id":"tt2","content_type":"movie","position":15000,"duration":40000,"last_watched":1}]""",
+            "/nuvio/rest/v1/rpc/sync_pull_profile_settings_blob" to """[{"settings_json":{"subtitle_language":"en"}}]""",
             "/beta/manifest.json" to """{"id":"beta","name":"Beta","version":"2.0.0","description":"","types":["movie"],"resources":["catalog","meta",{"name":"stream","types":["movie"],"idPrefixes":["lib:"]}],
                 "catalogs":[{"type":"movie","id":"slow","name":"Slow shelf"},{"type":"movie","id":"broken","name":"Broken shelf"},{"type":"movie","id":"find","name":"Find","extra":[{"name":"search","isRequired":true}]}]}""",
             "/beta/catalog/movie/find/search=tide.json" to """{"metas":[{"id":"lib:1","imdb_id":"tt1","type":"movie","name":"Long Tide, The"}]}""",
@@ -94,6 +101,7 @@ class WatchTest {
                 }
             }
         }
+        AppGraph.nuvioApi.base = server.url("/nuvio").toString()
         AppGraph.skipTimes.base = server.url("/skips").toString()
         instrumentation.uiAutomation.executeShellCommand("settings put secure immersive_mode_confirmations confirmed").close()
         instrumentation.uiAutomation.grantRuntimePermission(instrumentation.targetContext.packageName, "android.permission.POST_NOTIFICATIONS")
@@ -102,6 +110,8 @@ class WatchTest {
     @After fun stop() {
         instrumentation.runOnMainSync {
             player.close()
+            AppGraph.nuvio.signOut()
+            AppGraph.store.updateSettings { it.copy(subtitleLanguage = "") }
             AppGraph.store.sources.value.forEach { AppGraph.store.removeSource(it.source.key) }
             AppGraph.store.watching.value.forEach { AppGraph.store.forget(it.title) }
         }
@@ -327,6 +337,30 @@ class WatchTest {
         compose.waitUntilAtLeastOneExists(hasTestTag("shelves"), 10_000)
         compose.onNodeWithTag("shelves").performScrollToNode(hasTestTag("next-up"))
         compose.onNodeWithTag("next-up").assertIsDisplayed()
+    }
+
+    @Test fun nuvioBringsOverWhatIsThere() {
+        compose.onNode(androidx.compose.ui.test.hasContentDescription("Settings")).performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("settings"), 5_000)
+        compose.onNodeWithTag("settings").performScrollToNode(hasText("Nuvio"))
+        compose.onNodeWithText("Nuvio").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("nuvio-email"), 5_000)
+        compose.onNodeWithTag("nuvio-email").performTextInput("me@example.com")
+        compose.onNodeWithTag("nuvio-password").performTextInput("hunter2")
+        compose.onNodeWithTag("nuvio-password").performImeAction()
+        waitFor("Which profile is yours?")
+        compose.onNodeWithText("Quay").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("nuvio-result"), 15_000)
+        shot("18-nuvio")
+        // The one that's turned off in Nuvio stays away.
+        assertEquals(listOf("Alpha"), AppGraph.store.sources.value.map { it.source.name })
+        assertEquals("en", AppGraph.store.settings.value.subtitleLanguage)
+        // The finished episode leads to the next one, and the film can be carried on with.
+        assertEquals(listOf("1:2" to true, null to false), AppGraph.store.watching.value.map { it.episodeKey to it.isNext })
+        assertEquals(listOf("Low Water"), AppGraph.nuvio.library.map { it.name })
+        // Nothing of the password is left on the phone.
+        val kept = File(instrumentation.targetContext.dataDir, "shared_prefs").listFiles().orEmpty()
+        assertTrue(kept.none { "hunter2" in it.readText() || "me@example.com" in it.readText() })
     }
 
     @Test fun searchMergesEverySource() {

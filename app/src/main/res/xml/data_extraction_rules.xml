@@ -3,6 +3,10 @@
     <!-- Sources often hold a password or key. They move to a new phone directly, but never go into a cloud backup. -->
     <cloud-backup>
         <exclude domain="sharedpref" path="sources.xml" />
+        <exclude domain="sharedpref" path="nuvio.xml" />
     </cloud-backup>
-    <device-transfer />
+    <!-- Only one phone at a time can use a Nuvio sign-in, so a new one signs in again. -->
+    <device-transfer>
+        <exclude domain="sharedpref" path="nuvio.xml" />
+    </device-transfer>
 </data-extraction-rules>

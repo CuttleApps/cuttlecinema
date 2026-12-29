@@ -39,7 +39,7 @@ import io.github.shoalapps.common.ui.LocalisedIcon as Icon
 import io.github.shoalapps.common.ui.LocalisedText as Text
 
 @Composable
-fun SettingsScreen(onBack: () -> Unit, onLog: () -> Unit) {
+fun SettingsScreen(onBack: () -> Unit, onLog: () -> Unit, onNuvio: () -> Unit) {
     val settings by AppGraph.store.settings.collectAsState()
     val context = LocalContext.current
     val update = AppGraph.store::updateSettings
@@ -76,6 +76,9 @@ fun SettingsScreen(onBack: () -> Unit, onLog: () -> Unit) {
                     val steps = listOf(5, 10, 15, 30)
                     SettingsChoices("Double tap to skip", null, steps.map { s -> "${s}s" }, steps.indexOf(settings.doubleTapSeconds), it) { i -> update { s -> s.copy(doubleTapSeconds = steps[i]) } }
                 }
+            }
+            settingsGroup("Accounts") {
+                row { SettingsLink("Nuvio", if (AppGraph.nuvio.signedIn) "Signed in" else "Bring over your add-ons, library, languages and where you got to", it, onClick = onNuvio) }
             }
             settingsGroup("Languages") {
                 fun name(code: String) = if (code.isEmpty()) AS_THE_FILE_HAS_IT else Tracks.languageName(code)
