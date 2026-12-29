@@ -101,6 +101,7 @@ import io.github.shoalapps.cuttlecinema.ui.TitlePage
 import java.awt.Dimension
 import java.io.File
 import kotlin.concurrent.thread
+import kotlin.math.abs
 import kotlinx.coroutines.delay
 import okio.Path.Companion.toOkioPath
 
@@ -148,7 +149,9 @@ class Cinema(val vm: PlayerModel) {
 
     fun back() {
         when {
+            small -> { small = false; theatre = watching }
             full -> full = false
+            theatre && controls.side != null -> controls.side = null
             theatre -> theatre = false
             page -> leave()
             places.size > 1 -> places.removeLast()
@@ -160,6 +163,7 @@ class Cinema(val vm: PlayerModel) {
 
     /** True when the key was for us. */
     fun key(e: KeyEvent): Boolean {
+        if (theatre && controls.menus > 0) return false
         if (e.type != KeyEventType.KeyDown) return false
         if ((e.isCtrlPressed || e.isMetaPressed) && e.key == Key.F) { go(Place.Tab.SEARCH); return true }
         if (e.key == Key.F5) { AppGraph.catalogues.refresh(); AppGraph.sync.refresh(); return true }
@@ -244,8 +248,10 @@ fun main(args: Array<String>) {
                 if (cinema.full) { was = state.placement; state.placement = WindowPlacement.Fullscreen } else if (state.placement == WindowPlacement.Fullscreen) state.placement = was
             }
             LaunchedEffect(Unit) {
+                // Some desktops count the frame and some don't, so it would shrink a little at every start.
+                fun near(size: DpSize, it: WindowMemory.State) = abs(size.width.value - it.width) < 48 && abs(size.height.value - it.height) < 48
                 snapshotFlow { state.placement to state.size }.collect { (placement, size) ->
-                    if (placement == WindowPlacement.Floating && size.isSpecified()) memory.change { it.copy(width = size.width.value.toInt(), height = size.height.value.toInt(), maximised = false) }
+                    if (placement == WindowPlacement.Floating && size.isSpecified()) memory.change { if (near(size, it)) it.copy(maximised = false) else it.copy(width = size.width.value.toInt(), height = size.height.value.toInt(), maximised = false) }
                     if (placement == WindowPlacement.Maximized) memory.change { it.copy(maximised = true) }
                 }
             }

@@ -197,6 +197,8 @@ class MpvEngine(context: Context, private val events: Events) {
     fun addSubtitles(url: String, label: String, language: String) = mpv.command("sub-add", url, "select", label, language)
     /** Cuts the edges off the picture until there are no black bars: 0 shows all of it, 1 fills the window. */
     fun fill(amount: Float) = mpv.set("panscan", "${amount.coerceIn(0f, 1f)}")
+    /** By this much of the picture's height. */
+    fun raiseSubtitles(by: Float) = mpv.set("sub-pos", "${(100 - by.coerceIn(0f, 0.5f) * 100).toInt()}")
     fun changeVolume(to: Float) { volume = to.coerceIn(0f, 100f); mpv.set("volume", "$volume"); mute(false) }
     fun mute(on: Boolean) { muted = on; mpv.set("mute", if (on) "yes" else "no") }
 

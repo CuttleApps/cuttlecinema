@@ -97,6 +97,7 @@ import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -145,7 +146,7 @@ fun Film(vm: PlayerModel, modifier: Modifier = Modifier) {
 
 private val noCursor by lazy { PointerIcon(Toolkit.getDefaultToolkit().createCustomCursor(BufferedImage(16, 16, BufferedImage.TYPE_INT_ARGB), Point(0, 0), "none")) }
 
-private enum class Side { EPISODES, STREAMS }
+enum class Side { EPISODES, STREAMS }
 
 /** What the keys do, as well as the buttons. Goes up whenever one is used, to bring the controls up. */
 class Theatre(private val vm: PlayerModel) {
@@ -153,6 +154,11 @@ class Theatre(private val vm: PlayerModel) {
     /** A word or two about what a key just did, such as "Volume 80%". */
     var said by mutableStateOf<String?>(null); private set
     var fills by mutableStateOf(false); private set
+
+    /** Lists that are open. Until they close, keys are theirs. */
+    var menus by mutableIntStateOf(0)
+    /** What's beside the film. */
+    var side by mutableStateOf<Side?>(null)
 
     fun touch() { touched++ }
     fun say(what: String) { said = what; touched++ }
@@ -181,20 +187,28 @@ class Theatre(private val vm: PlayerModel) {
 /** The film with its controls on top, which go away when nobody touches anything. */
 @Composable
 fun TheatreView(vm: PlayerModel, theatre: Theatre, fullscreen: Boolean, onFullscreen: () -> Unit, onSmall: () -> Unit, onBack: () -> Unit) {
-    var side by remember { mutableStateOf<Side?>(null) }
-    var menus by remember { mutableIntStateOf(0) }
+    val side = theatre.side
+    DisposableEffect(theatre) { onDispose { theatre.side = null; theatre.menus = 0 } }
     var mouse by remember { mutableStateOf(Offset.Zero) }
     var awake by remember { mutableStateOf(true) }
     val over = vm.started && !vm.buffering && !vm.isPlaying && vm.error == null && !vm.player.loaded
-    val stays = vm.paused || vm.buffering || vm.error != null || menus > 0 || side != null
+    val stays = vm.paused || vm.buffering || vm.error != null || theatre.menus > 0 || side != null
     LaunchedEffect(theatre.touched, stays) {
         awake = true
         if (!stays) { delay(2_500); awake = false }
     }
     LaunchedEffect(theatre.said, theatre.touched) { if (theatre.said != null) { delay(1_200); theatre.silent() } }
+    // Words move up out of the controls' way.
+    var height by remember { mutableIntStateOf(0) }
+    val low = with(LocalDensity.current) { 96.dp.toPx() }
+    if (vm.started) {
+        val engine = vm.player
+        LaunchedEffect(engine, awake, height) { engine.raiseSubtitles(if (awake && height > 0) low / height else 0f) }
+        DisposableEffect(engine) { onDispose { engine.raiseSubtitles(0f) } }
+    }
     Row(Modifier.fillMaxSize().background(Color.Black)) {
         Box(
-            Modifier.weight(1f).fillMaxHeight()
+            Modifier.weight(1f).fillMaxHeight().onSizeChanged { height = it.height }
                 .pointerHoverIcon(if (awake) PointerIcon.Default else noCursor)
                 .onPointerEvent(PointerEventType.Move, PointerEventPass.Initial) {
                     // It's also said to have moved when only what's under it did.
@@ -202,7 +216,7 @@ fun TheatreView(vm: PlayerModel, theatre: Theatre, fullscreen: Boolean, onFullsc
                     if ((now - mouse).getDistance() > 1f) { mouse = now; theatre.touch() }
                 }
                 .onPointerEvent(PointerEventType.Scroll) { theatre.volume(if (it.changes.first().scrollDelta.y > 0) -5f else 5f) }
-                .pointerInput(vm) { detectTapGestures(onDoubleTap = { onFullscreen() }, onTap = { if (side != null) side = null else vm.togglePlay() }) }
+                .pointerInput(vm) { detectTapGestures(onDoubleTap = { onFullscreen() }, onTap = { if (theatre.side != null) theatre.side = null else vm.togglePlay() }) }
                 .testTag("theatre"),
         ) {
             Film(vm, Modifier.fillMaxSize())
@@ -218,14 +232,14 @@ fun TheatreView(vm: PlayerModel, theatre: Theatre, fullscreen: Boolean, onFullsc
                     Text(problem, color = Color.White, style = MaterialTheme.typography.titleMedium)
                     Row(Modifier.padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Button(vm::togglePlay) { Text("Try again") }
-                        OutlinedButton({ side = Side.STREAMS }) { Text("Other streams", color = Color.White) }
+                        OutlinedButton({ theatre.side = Side.STREAMS }) { Text("Other streams", color = Color.White) }
                     }
                 }
             }
             if (over) Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
                 Surface(vm::togglePlay, shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer) { Icon(Icons.Rounded.Replay, "Play again", Modifier.padding(20.dp).size(40.dp)) }
             }
-            Fading(awake) { Controls(vm, theatre, fullscreen, onFullscreen, onSmall, onBack, { side = if (side == it) null else it }) { menus += if (it) 1 else -1 } }
+            Fading(awake) { Controls(vm, theatre, fullscreen, onFullscreen, onSmall, onBack, { theatre.side = if (theatre.side == it) null else it }) { theatre.menus += if (it) 1 else -1 } }
             SkipButton(vm, Modifier.align(Alignment.BottomEnd).padding(end = 32.dp, bottom = if (awake) 132.dp else 40.dp))
             Fading(theatre.said != null, Modifier.align(Alignment.TopCenter).padding(top = 72.dp)) {
                 Surface(shape = RoundedCornerShape(20.dp), color = Color.Black.copy(alpha = 0.7f), contentColor = Color.White) { Text(theatre.said.orEmpty(), Modifier.padding(horizontal = 18.dp, vertical = 10.dp), style = MaterialTheme.typography.titleMedium) }
@@ -251,7 +265,7 @@ fun TheatreView(vm: PlayerModel, theatre: Theatre, fullscreen: Boolean, onFullsc
                             }
                         }
                     }
-                    IconButton({ side = null }, Modifier.align(Alignment.TopEnd).padding(12.dp)) { Icon(Icons.Rounded.Close, "Close") }
+                    IconButton({ theatre.side = null }, Modifier.align(Alignment.TopEnd).padding(12.dp)) { Icon(Icons.Rounded.Close, "Close") }
                 }
             }
         }
@@ -294,7 +308,7 @@ private fun Controls(vm: PlayerModel, theatre: Theatre, fullscreen: Boolean, onF
             Knob(Icons.Rounded.Forward10, "On 10 seconds") { theatre.jump(10) }
             if (vm.nextEpisode != null) Knob(Icons.Rounded.SkipNext, "Next episode", onClick = theatre::next)
             Volume(vm, theatre)
-            Text("${formatDuration(vm.positionMs / 1000)} / ${formatDuration(vm.durationMs / 1000)}", color = Color.White, style = MaterialTheme.typography.bodyMedium, maxLines = 1, modifier = Modifier.padding(start = 12.dp))
+            Text("${formatDuration(vm.positionMs / 1000)} / ${formatDuration(vm.durationMs / 1000)}", color = Color.White, style = MaterialTheme.typography.bodyMedium, maxLines = 1, modifier = Modifier.padding(start = 18.dp))
             Spacer(Modifier.weight(1f))
             Menu(Icons.Rounded.MusicNote, "Sound", onMenu) { close ->
                 vm.tracks.filter { it.kind == Track.Kind.AUDIO }.ifEmpty { null }?.forEach { t -> Pick(t.label, t.selected) { close(); vm.selectAudio(t) } } ?: Pick("No sound tracks", false, close)
