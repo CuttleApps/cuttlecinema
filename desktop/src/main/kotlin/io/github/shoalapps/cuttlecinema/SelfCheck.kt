@@ -3,8 +3,11 @@ package io.github.shoalapps.cuttlecinema
 import android.content.Context
 import io.github.shoalapps.cuttlecinema.player.MpvEngine
 import java.io.File
+import java.net.InetAddress
+import java.net.ServerSocket
 import java.security.Signature
 import javax.swing.SwingUtilities
+import kotlin.concurrent.thread
 import org.jetbrains.skia.EncodedImageFormat
 import org.libtorrent4j.LibTorrent
 
@@ -39,7 +42,7 @@ internal object SelfCheck {
                 override fun onFailed(code: Int) { failed = code }
             })
             engine.resize(1280, 720)
-            engine.play(film.path, emptyMap(), 0)
+            engine.play(serve(film), emptyMap(), 0)
         }
         val until = System.nanoTime() + 60_000_000_000
         while (System.nanoTime() < until && failed == null && !there { engine.firstFrame && engine.positionMs > 1_500 }) Thread.sleep(100)
@@ -52,5 +55,24 @@ internal object SelfCheck {
             engine.close()
         }
         say("ended: $ended")
+    }
+
+    /** The player only takes web addresses, as sources only give those. */
+    private fun serve(film: File): String {
+        val door = ServerSocket(0, 8, InetAddress.getLoopbackAddress())
+        thread(isDaemon = true) {
+            while (true) door.accept().let { visitor ->
+                thread(isDaemon = true) {
+                    runCatching {
+                        visitor.use {
+                            val asked = it.getInputStream().bufferedReader()
+                            while (!asked.readLine().isNullOrEmpty()) Unit
+                            it.getOutputStream().apply { write("HTTP/1.1 200 OK\r\nContent-Length: ${film.length()}\r\nConnection: close\r\n\r\n".toByteArray()); film.inputStream().use { from -> from.copyTo(this) } }
+                        }
+                    }
+                }
+            }
+        }
+        return "http://127.0.0.1:${door.localPort}/film.mkv"
     }
 }
