@@ -58,6 +58,8 @@ class TorrentEngine(private val dir: File, private val settings: (SettingsPack) 
         @Volatile var closed = false
         /** Which request the player made last. Only that one decides what to fetch first. */
         @Volatile var latest = 0
+        /** What to fetch before it plays. */
+        var wanted: Set<Int> = emptySet()
         val size = torrent.files[index].size
         val offset = torrent.offsets[index]
         fun piece(at: Long) = ((offset + at) / torrent.pieceLength).toInt()
@@ -90,7 +92,7 @@ class TorrentEngine(private val dir: File, private val settings: (SettingsPack) 
             try {
                 val torrent = known ?: find(magnet, hash)
                 val at = choose(torrent, index, name)
-                fetchOnly(torrent, torrent.pieces(at))
+                fetchOnly(torrent, torrent.pieces(at).toSet())
                 open = Open(torrent, at)
             } catch (e: Throwable) {
                 close(null)
@@ -101,19 +103,21 @@ class TorrentEngine(private val dir: File, private val settings: (SettingsPack) 
         }
     }
 
-    /** Fetches the start of what's next, and the end, where many films keep their index. True once that's under way. */
-    suspend fun prepare(magnet: String, index: Int? = null, name: String? = null): Boolean = withContext(Dispatchers.IO) {
+    /**
+     * Fetches the start of what's likely to be played next, and the end, where many films keep their index.
+     * [from] is how far in it will start, from 0 to 1, and then the part around there is fetched too. True once that's under way.
+     */
+    suspend fun prepare(magnet: String, index: Int? = null, name: String? = null, from: Float = 0f): Boolean = withContext(Dispatchers.IO) {
         turn.withLock {
-            val now = open ?: return@withLock false
+            val now = open
             val hash = hash(magnet)
             try {
-                val torrent = now.torrent.takeIf { it.hash == hash } ?: ready?.torrent?.takeIf { it.hash == hash } ?: find(magnet, hash)
+                val torrent = now?.torrent?.takeIf { it.hash == hash } ?: ready?.torrent?.takeIf { it.hash == hash } ?: find(magnet, hash)
                 val next = Open(torrent, choose(torrent, index, name))
-                ready?.torrent?.let { if (it !== torrent && it !== now.torrent) remove(it) }
-                val all = torrent.pieces(next.index)
-                val start = all.first..minOf(all.last, next.piece(startBytes(next.size)))
-                if (torrent === now.torrent) (start + all.last).forEach { if (it !in torrent.pieces(now.index)) torrent.handle.piecePriority(it, Priority.LOW) }
-                else fetchOnly(torrent, start, all.last)
+                ready?.torrent?.let { if (it !== torrent && it !== now?.torrent) remove(it) }
+                next.wanted = StartPieces.of(next.size, startBytes(next.size), from).flatMap { next.piece(it.first)..next.piece(it.last) }.toSet()
+                if (torrent === now?.torrent) next.wanted.forEach { if (it !in torrent.pieces(now.index)) torrent.handle.piecePriority(it, Priority.LOW) }
+                else fetchOnly(torrent, next.wanted)
                 ready = next
                 true
             } catch (e: SourceException) { false }
@@ -122,9 +126,7 @@ class TorrentEngine(private val dir: File, private val settings: (SettingsPack) 
 
     /** How much of what [prepare] asked for is here, from 0 to 1. */
     val readiness: Float get() = ready?.let { r ->
-        val all = r.torrent.pieces(r.index)
-        val wanted = (all.first..minOf(all.last, r.piece(startBytes(r.size)))) + all.last
-        wanted.count { r.handle.isValid && r.handle.havePiece(it) }.toFloat() / wanted.size
+        r.wanted.count { r.handle.isValid && r.handle.havePiece(it) }.toFloat() / r.wanted.size.coerceAtLeast(1)
     } ?: 0f
 
     /** About the first half minute of an episode. */
@@ -165,8 +167,8 @@ class TorrentEngine(private val dir: File, private val settings: (SettingsPack) 
         throw problem
     }
 
-    private fun fetchOnly(torrent: Torrent, pieces: IntRange, also: Int = pieces.last) =
-        torrent.handle.prioritizePieces(Array(torrent.pieceCount) { if (it in pieces || it == also) Priority.DEFAULT else Priority.IGNORE })
+    private fun fetchOnly(torrent: Torrent, pieces: Collection<Int>) =
+        torrent.handle.prioritizePieces(Array(torrent.pieceCount) { if (it in pieces) Priority.DEFAULT else Priority.IGNORE })
 
     /** Stops downloading and uploading, and deletes what was downloaded. */
     suspend fun stop() = withContext(Dispatchers.IO) { turn.withLock { close(null) } }

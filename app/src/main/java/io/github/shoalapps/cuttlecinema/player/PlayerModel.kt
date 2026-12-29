@@ -204,6 +204,46 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
         }
     }
 
+    // ---------------- Getting this one ready ----------------
+    private var early: Version? = null
+    private var earlyJob: Job? = null
+
+    /**
+     * Fetches the start of the torrent that the play button would play. Others can see that, so it's only for
+     * something that was already being watched, unless it's been turned on for everything.
+     */
+    private fun getThisReady() {
+        if (early != null || playing != null || playWhenFound || loadingVersions || loadingPage) return
+        val settings = store.settings.value
+        val pick = firstPlayable()?.takeIf { it.torrent } ?: return
+        if (!settings.torrentNoticeRead || wrongNetwork()) return
+        val title = title ?: return
+        if (!settings.torrentsEarly && store.watching.value.none { it.title.sameAs(title) }) return
+        val from = resume?.fraction ?: 0f
+        val stopping = torrentStop
+        early = pick
+        earlyJob = scope.launch {
+            // Long enough to tell looking from passing by.
+            delay(1_500)
+            stopping?.join()
+            if (playing != null) return@launch
+            try { torrents.prepare(pick.url, pick.fileIndex, pick.filename, from) } catch (e: CancellationException) { throw e } catch (e: Throwable) { /* Playing it says what's wrong. */ }
+            // It isn't kept going for a page that was left open.
+            for (i in 1..KEEP_READY_SECONDS) {
+                delay(1_000)
+                if (playing != null) return@launch
+                if (wrongNetwork()) break
+            }
+            stopTorrent()
+        }
+    }
+
+    private fun forgetEarly() {
+        earlyJob?.cancel()
+        earlyJob = null
+        early = null
+    }
+
     private fun forgetNext() {
         nextJob?.cancel()
         next = null
@@ -413,11 +453,13 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
                 versions = versions.map { if (it.source.key == entry.source.key) answer else it }
                 playIfWaiting()
                 warmUpTorrents()
+                getThisReady()
             }
         }
         findSkips()
         if (versions.isEmpty() && !loadingPage) log.failed(null, Step.VERSIONS, title.type, Fault.NO_ADDON)
         playIfWaiting()
+        getThisReady()
     }
 
     /**
@@ -468,6 +510,8 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
         finished = false
         playWhenFound = false
         playing = next
+        // If it's still being looked for, playing it waits for that instead of starting over.
+        if (next != early) forgetEarly()
         picked = null
         forgetNext()
         findSkips()
@@ -605,6 +649,7 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
         saver?.cancel()
         subtitleJob?.cancel()
         forgetNext()
+        forgetEarly()
         if (keepTorrent) letTorrentGo() else stopTorrent()
         startJob?.cancel()
         starting = false
@@ -643,6 +688,9 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
         if (store.settings.value.autoplayNext) playFirst()
     }
 }
+
+/** How long a torrent is kept ready for someone who hasn't pressed play. */
+private const val KEEP_READY_SECONDS = 180
 
 /** How long before the end the next episode is looked for. */
 private const val READY_MS = 5 * 60_000L

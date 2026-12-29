@@ -314,6 +314,16 @@ class WatchTest {
         // Nothing of it stays on the phone.
         val folder = File(instrumentation.targetContext.cacheDir, "torrents")
         compose.waitUntil(10_000) { folder.walk().none { it.isFile } }
+
+        // It was being watched, so opening it again gets it ready without a tap, and leaving lets it go.
+        val film = AppGraph.store.watching.value.single().title
+        instrumentation.runOnMainSync { player.open(film) }
+        compose.waitUntil(30_000) { folder.walk().any { it.isFile } }
+        assertEquals(null, player.playing)
+        instrumentation.runOnMainSync { player.playFirst() }
+        compose.waitUntil(30_000) { player.firstFrame && player.positionMs >= 25_000 }
+        instrumentation.runOnMainSync { player.close() }
+        compose.waitUntil(10_000) { folder.walk().none { it.isFile } }
     }
 
     @Test fun introsAndCreditsCanBeSkipped() {
