@@ -1,0 +1,17 @@
+name: Probe
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - run: |
+          for r in shinchiro/mpv-winbuild-cmake zhongfly/mpv-winbuild media-kit/libmpv-darwin-build AppImage/appimagetool AppImage/type2-runtime; do
+            echo "== $r"
+            gh api "repos/$r/releases?per_page=4" --jq '.[] | .tag_name as $t | .assets[] | [$t, .name, .size, .digest] | @tsv' | grep -v -E 'debug|i686|aarch64' | head -30
+            echo "oldest page"; gh api "repos/$r/releases?per_page=100" --jq '.[-1].tag_name'
+          done

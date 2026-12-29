@@ -199,6 +199,7 @@ class Cinema(val vm: PlayerModel) {
 private fun picture(name: String) = BitmapPainter(org.jetbrains.skia.Image.makeFromEncoded(Cinema::class.java.getResourceAsStream("/$name")!!.readBytes()).toComposeImageBitmap())
 
 fun main(args: Array<String>) {
+    if (args.firstOrNull() == "--check") return SelfCheck.run(File(args[1]), File(args[2]))
     val link = args.firstOrNull { "://" in it }
     val only = OnlyOne.start(Folders.kept, link) ?: return
     Signals.remember()

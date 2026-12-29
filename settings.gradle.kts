@@ -22,4 +22,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "Cinema"
-include(":app")
+include(":app", ":desktop")
