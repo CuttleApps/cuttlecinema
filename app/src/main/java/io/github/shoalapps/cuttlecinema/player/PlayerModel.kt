@@ -346,7 +346,8 @@ class PlayerModel(
         val settings = store.settings.value
         if (!settings.skipButtons || settings.introsNow == 0) return null
         val id = idOf(title, episode) ?: return null
-        val timed = if (ask) skipTimes.question(title, episode)?.let { skipTimes.find(it, title.type) }.orEmpty() else emptyList()
+        // Unless every intro is skipped, it takes one that has been on here, which nobody else knows.
+        val timed = if (ask && settings.introsNow == 2) skipTimes.question(title, episode)?.let { skipTimes.find(it, title.type) }.orEmpty() else emptyList()
         return Foresight.opening(sounds.of(id.show), id, timed, always = settings.introsNow == 2)
     }
 
@@ -361,6 +362,36 @@ class PlayerModel(
         foreseeJob?.cancel()
         asking = key.takeIf { ask }
         foreseeJob = scope.launch { foreseen = key to openingOf(title, episode, ask) }
+    }
+
+    private var waitJob: Job? = null
+    /** What to play once that's over. */
+    private var waiting: Version? = null
+    private var waitedFor: String? = null
+
+    /** Knowing where it begins takes less time than loading an intro nobody wants, so [next] waits a moment for that. */
+    private fun waitToKnow(next: Version): Boolean {
+        val key = keyOf(title ?: return false, episode ?: return false)
+        if (playing != null || resume != null || waitedFor == key || (preparing && next == early)) return false
+        waiting = next
+        if (waitJob?.isActive == true) return true
+        foresee(ask = true)
+        val asked = foreseeJob?.takeIf { it.isActive } ?: return false
+        playWhenFound = true
+        waitJob = scope.launch {
+            withTimeoutOrNull(KNOW_MS) { asked.join() }
+            waitJob = null
+            waitedFor = key
+            waiting?.let(::play)
+        }
+        return true
+    }
+
+    private fun stopWaiting() {
+        waitJob?.cancel()
+        waitJob = null
+        waitedFor = null
+        playWhenFound = false
     }
 
     /** Null for what doesn't start at its beginning anyway. */
@@ -465,6 +496,8 @@ class PlayerModel(
         earlyJob = scope.launch {
             delay(EARLY_MS)
             if (!pick.torrent) return@launch openEarly(pick)
+            foresee(ask = true)
+            foreseeJob?.join()
             val from = resume?.fraction ?: fraction(openingNow())
             stopping?.join()
             if (playing != null) return@launch
@@ -484,6 +517,7 @@ class PlayerModel(
         preparing = true
         earlyAt = null
         // On a phone it can't run on, playing it says so.
+        foresee(ask = true)
         foreseeJob?.join()
         if (playing != null) { preparing = false; return }
         val at = resume?.positionMs ?: openingNow()?.endMs ?: 0
@@ -807,7 +841,7 @@ class PlayerModel(
         subtitleJob?.cancel()
         versions = emptyList()
         subtitles = emptyList()
-        playWhenFound = false
+        stopWaiting()
         picked = null
     }
 
@@ -923,6 +957,7 @@ class PlayerModel(
         if (next.kind != Version.Kind.PLAY || !usable(next)) return
         if (next.torrent && !store.settings.value.torrentNoticeRead) { playWhenFound = false; torrentAsk = next; return }
         val title = title ?: return
+        if (waitToKnow(next)) return
         // Changing version part way through carries on from the same place.
         var at = if (playing != null && positionMs > 0 && !finished) positionMs else resume?.positionMs ?: 0
         var opening = if (at == 0L && playing == null) openingNow() else null
@@ -1018,7 +1053,7 @@ class PlayerModel(
 
     fun pause() {
         // Still on its way: it mustn't start by itself after you've left.
-        playWhenFound = false
+        stopWaiting()
         if (findingTorrent || starting) return stopPlayback()
         if (started) { if (onTv) Casting.remote.pause() else player.pause(); savePosition() }
     }
@@ -1202,6 +1237,8 @@ private const val KEEP_READY_SECONDS = 180
 
 /** Long enough to tell looking from passing by. */
 private const val EARLY_MS = 1_000L
+/** How long playing waits to know whether an episode starts with something to skip. */
+private const val KNOW_MS = 1_000L
 
 /** How much has to be saved ahead before anything else may use the connection. */
 private const val SPARE_MS = 15_000L

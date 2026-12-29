@@ -360,6 +360,9 @@ class WatchTest {
         compose.waitUntil(10_000) { folder.walk().none { it.isFile } }
     }
 
+    /** The app does less on such a network, so a test can fail when the emulator moves to one. */
+    private fun metered() = instrumentation.targetContext.getSystemService(android.net.ConnectivityManager::class.java).isActiveNetworkMetered
+
     @Test fun whatWasSeenBeforeIsThereAtOnce() {
         addBoth()
         waitFor("The Long Tide")
@@ -374,7 +377,8 @@ class WatchTest {
         // Part way through it, so its page opens it too, without playing or showing it.
         val film = AppGraph.store.watching.value.single()
         instrumentation.runOnMainSync { player.open(film.title) }
-        compose.waitUntil(30_000) { player.prepared }
+        val opened = runCatching { compose.waitUntil(30_000) { player.prepared } }
+        assertTrue("metered ${metered()}, ${player.versions.map { "${it.loading} ${it.versions.size} ${it.problem}" }}, " + player.player.describePicture(), opened.isSuccess)
         Thread.sleep(1_500)
         assertEquals(null, player.playing)
         assertEquals(false, player.isPlaying)
@@ -562,7 +566,7 @@ class WatchTest {
         instrumentation.runOnMainSync { player.playFirst() }
         fun known() = kotlinx.coroutines.runBlocking { AppGraph.sounds.of(listOf("tt0000010")) }
         val heard = runCatching { compose.waitUntil(60_000) { player.positionMs >= 21_000 && known().any { it.stretches.isNotEmpty() && it.watched.size >= 4 } } }
-        assertTrue("at ${player.positionMs}, ${known().map { r -> "${r.stretches.map { it.prints.size }} ${r.watched}" }}, ${player.player.describePicture()}", heard.isSuccess)
+        assertTrue("metered ${metered()}, at ${player.positionMs}, ${known().map { r -> "${r.stretches.map { it.prints.size }} ${r.watched}" }}, ${player.player.describePicture()}", heard.isSuccess)
         assertEquals(null, player.skipped)
 
         instrumentation.runOnMainSync { player.choose(player.episodes[1]); player.playFirst() }

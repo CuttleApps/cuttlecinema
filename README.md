@@ -16,7 +16,7 @@ up to date, or download `CuttleCinema.apk` from the [latest release](../../relea
 - Carries on where you left off, whichever source you used
 - Hold an episode to play it from the start, pick a stream, or mark it, everything before it or its season as watched
 - Skips intros, recaps and credits, using times from [IntroDB](https://introdb.app). It needs no account. IntroDB is told the
-  IMDb id, season and episode of what you play and of the episode after it, unless you turn this off in Settings
+  IMDb id, season and episode of what you play or are about to, and of the episode after it, unless you turn this off in Settings
 - Plays each different intro once, then skips it by itself, with a button to go back. Where nobody has timed an episode, as with
   fan edits, it uses the file's chapters or knows the intro again by its sound. That reads part of the episode a second time,
   only on Wi-Fi, and what it learns stays on your phone. An episode that opens with an intro you skip starts after it, without
