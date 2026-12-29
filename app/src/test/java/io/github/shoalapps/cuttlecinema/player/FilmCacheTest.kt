@@ -92,6 +92,12 @@ class FilmCacheTest {
         assertEquals("$asked", 2, asked.size)
     }
 
+    @Test fun aPhoneWithRoomIsSeenToHaveIt() {
+        // Android empties this folder when it likes, folder and all.
+        dir.deleteRecursively()
+        assertEquals(dir.absoluteFile.parentFile!!.usableSpace >= 512L * MB, FilmCache(OkHttpClient(), dir).play(url("a.mkv"), key).startsWith("http://127.0.0.1"))
+    }
+
     @Test fun whatCannotBeKeptIsLeftToThePlayer() {
         assertEquals("http://x/a.m3u8?b=c", cache.play("http://x/a.m3u8?b=c", key))
         val list = open(cache.play(url("list"), key), 0)

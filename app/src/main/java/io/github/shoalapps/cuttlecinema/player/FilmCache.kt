@@ -29,7 +29,7 @@ import okhttp3.Request
  *
  * mpv reads from an address on this phone. What can't be kept, such as a live playlist, is sent on to its own address.
  */
-class FilmCache(http: OkHttpClient, private val dir: File, private val room: () -> Long = dir::getUsableSpace) {
+class FilmCache(http: OkHttpClient, private val dir: File, private val room: () -> Long = { roomIn(dir) }) {
     private val http = http.newBuilder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).build()
     /** Part of the address, so other apps on the phone can't guess it. */
     private val secret = UUID.randomUUID().toString()
@@ -292,6 +292,9 @@ class FilmCache(http: OkHttpClient, private val dir: File, private val room: () 
     init { dir.listFiles()?.forEach { it.delete() } }
 
     private companion object {
+        /** A folder that isn't there has no room, as far as Java is concerned. */
+        fun roomIn(dir: File): Long { dir.mkdirs(); return dir.usableSpace }
+
         const val BLOCK = 512L * 1024
         const val MOST = 384L * 1024 * 1024
         /** With less than this it would hardly have what mpv goes back to. */
