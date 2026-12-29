@@ -16,6 +16,10 @@ data class Settings(
     val backgroundPlay: Boolean = false,
     val swipeGestures: Boolean = false,
     val doubleTapSeconds: Int = 10,
+    /** Asks IntroDB when intros, recaps and credits are. */
+    val skipButtons: Boolean = true,
+    /** Jumps over intros and recaps without a tap. */
+    val autoSkip: Boolean = false,
     val torrents: Boolean = true,
     val torrentsOnMobileData: Boolean = false,
     /** Has read what playing a torrent means. */

@@ -12,6 +12,8 @@ import io.github.shoalapps.cuttlecinema.data.Episode
 import io.github.shoalapps.cuttlecinema.data.ErrorLog
 import io.github.shoalapps.cuttlecinema.data.Fault
 import io.github.shoalapps.cuttlecinema.data.Merge
+import io.github.shoalapps.cuttlecinema.data.Skip
+import io.github.shoalapps.cuttlecinema.data.SkipTimes
 import io.github.shoalapps.cuttlecinema.data.Source
 import io.github.shoalapps.cuttlecinema.data.Step
 import io.github.shoalapps.cuttlecinema.data.Store
@@ -31,7 +33,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** What's open in the player sheet: the title, its episodes and versions, and the playback itself. */
-class PlayerModel(context: Context, private val scope: CoroutineScope, private val store: Store, private val log: ErrorLog, startTorrents: () -> TorrentEngine) : MpvEngine.Events {
+class PlayerModel(context: Context, private val scope: CoroutineScope, private val store: Store, private val log: ErrorLog, private val skipTimes: SkipTimes, startTorrents: () -> TorrentEngine) : MpvEngine.Events {
     // ---------------- The sheet, as in CuttleTube ----------------
     /** 0 is the mini player, 1 is the open page. */
     val expand = Animatable(0f)
@@ -173,6 +175,54 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
         torrentStop = scope.launch { job?.cancel(); before?.join(); torrents.stop() }
     }
 
+    // ---------------- Intros, recaps and credits ----------------
+    private var skips by mutableStateOf<List<Skip>>(emptyList())
+    private var skipQuestion: String? = null
+    private var skipJob: Job? = null
+    /** What can be skipped right now. */
+    val skip: Skip? get() = if (firstFrame && !opening && store.settings.value.skipButtons) skips.firstOrNull { it.covers(positionMs) } else null
+    /** Skipping this leads to the next episode rather than to more of this one. */
+    fun leadsOn(skip: Skip) = skip.kind == Skip.Kind.CREDITS && nextEpisode != null && skip.toEnd(durationMs)
+
+    /** Asked again when the title's id is only found out while it plays. */
+    private fun findSkips() {
+        val title = title ?: return
+        if (playing == null || !store.settings.value.skipButtons) return
+        val question = skipTimes.question(title, episode) ?: return
+        if (question == skipQuestion) return
+        skipQuestion = question
+        skipJob?.cancel()
+        skipJob = scope.launch {
+            skips = skipTimes.find(question, title.type)
+            // Each one once, so going back to an intro plays it.
+            val done = mutableSetOf<Skip>()
+            while (isActive && skips.any { it.kind != Skip.Kind.CREDITS }) {
+                delay(500)
+                val now = skip ?: continue
+                if (store.settings.value.autoSkip && isPlaying && now.kind != Skip.Kind.CREDITS && done.add(now)) skip(now)
+            }
+        }
+    }
+
+    private fun clearSkips() {
+        skipJob?.cancel()
+        skipQuestion = null
+        skips = emptyList()
+    }
+
+    fun skip(what: Skip) {
+        val next = nextEpisode
+        if (next != null && leadsOn(what)) {
+            val done = title
+            choose(next)
+            // Only its credits were left, so it isn't something to carry on with.
+            done?.let(store::forget)
+            playFirst()
+        } else {
+            player.seekTo(what.endMs?.coerceAtMost(durationMs) ?: durationMs, exact = true)
+        }
+    }
+
     val resume: Watching? get() = title?.let { store.position(it, episodeKey) }
 
     /** The picture shown where the video will be. */
@@ -301,6 +351,7 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
                 playIfWaiting()
             }
         }
+        findSkips()
         if (versions.isEmpty() && !loadingPage) log.failed(null, Step.VERSIONS, title.type, Fault.NO_ADDON)
         playIfWaiting()
     }
@@ -342,6 +393,7 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
         finished = false
         playWhenFound = false
         playing = next
+        findSkips()
         subtitles = next.subtitles
         stopTorrent()
         torrentProblem = null
@@ -411,6 +463,7 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
         stopTorrent()
         torrentProblem = null
         torrentAsk = null
+        clearSkips()
         playing = null
         engine?.stop()
         onSessionChange()

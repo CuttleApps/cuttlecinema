@@ -14,6 +14,8 @@ up to date, or download `CuttleCinema.apk` from the [latest release](../../relea
 - Merges the same film or episode by its IMDb id and lists every source's versions on its page
 - Lets you reorder sources and hide categories
 - Carries on where you left off, whichever source you used
+- Skips intros, recaps and credits, using times from [IntroDB](https://introdb.app). It needs no account. IntroDB is told the
+  IMDb id, season and episode of what you play, unless you turn this off in Settings
 - Plays with [mpv](https://mpv.io), with background play, a mini player, speed control, and a choice of sound and subtitles
 
 A source can give torrents too. While one plays, other people can see your internet address and your phone sends them

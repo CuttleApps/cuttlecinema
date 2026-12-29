@@ -68,11 +68,13 @@ class WatchTest {
                 "catalogs":[{"type":"movie","id":"films","name":"Popular","extra":[{"name":"search"}]},{"type":"series","id":"shows","name":"New shows"}]}""",
             "/alpha/catalog/movie/films.json" to """{"metas":[{"id":"tt1","type":"movie","name":"The Long Tide","releaseInfo":"1968"},{"id":"tt2","type":"movie","name":"Low Water","releaseInfo":"1971"}]}""",
             "/alpha/catalog/movie/films/search=tide.json" to """{"metas":[{"id":"tt1","type":"movie","name":"The Long Tide"}]}""",
-            "/alpha/catalog/series/shows.json" to """{"metas":[{"id":"tt9","type":"series","name":"Harbour Lights","releaseInfo":"2024-"}]}""",
+            "/alpha/catalog/series/shows.json" to """{"metas":[{"id":"tt0000009","type":"series","name":"Harbour Lights","releaseInfo":"2024-"}]}""",
             "/alpha/meta/movie/tt1.json" to """{"meta":{"id":"tt1","type":"movie","name":"The Long Tide","releaseInfo":"1968","runtime":"97 min","imdbRating":"7.9","description":"A lighthouse keeper counts the ships that never arrive.","genres":["Drama","Mystery"],"cast":["Ann Other"],"director":["A. N. Example"]}}""",
-            "/alpha/meta/series/tt9.json" to """{"meta":{"id":"tt9","type":"series","name":"Harbour Lights","description":"Night shifts on the quay.","videos":[{"id":"tt9:1:1","season":1,"episode":1,"title":"Moorings"},{"id":"tt9:1:2","season":1,"episode":2,"title":"Slack Tide"}]}}""",
+            "/alpha/meta/series/tt0000009.json" to """{"meta":{"id":"tt0000009","type":"series","name":"Harbour Lights","description":"Night shifts on the quay.","videos":[{"id":"tt0000009:1:1","season":1,"episode":1,"title":"Moorings"},{"id":"tt0000009:1:2","season":1,"episode":2,"title":"Slack Tide"}]}}""",
             "/alpha/stream/movie/tt1.json" to """{"streams":[{"name":"360p","description":"HEVC 10-bit, Dolby Digital Plus 5.1","url":"${server.url("/film.mkv")}"},{"name":"Torrent","infoHash":"00"}]}""",
-            "/alpha/stream/series/tt9%3A1%3A2.json" to """{"streams":[{"name":"Episode two","url":"${server.url("/film.mkv")}"}]}""",
+            "/alpha/stream/series/tt0000009%3A1%3A2.json" to """{"streams":[{"name":"Episode two","url":"${server.url("/film.mkv")}"}]}""",
+            "/alpha/stream/series/tt0000009%3A1%3A1.json" to """{"streams":[{"name":"Episode one","url":"${server.url("/film.mkv")}"}]}""",
+            "/skips/segments?imdb_id=tt0000009&season=1&episode=1" to """{"intro":{"start_ms":1000,"end_ms":20000},"recap":null,"outro":{"start_ms":25000,"end_ms":40000}}""",
             "/alpha/meta/movie/tt2.json" to """{"meta":{"id":"tt2","type":"movie","name":"Low Water","description":"Only shared as a torrent."}}""",
             "/alpha/stream/movie/tt2.json" to """{"streams":[{"name":"Shared copy","url":"magnet:?xt=urn:btih:${seed.infoHash().toHex()}&x.pe=127.0.0.1:16881"}]}""",
             "/beta/manifest.json" to """{"id":"beta","name":"Beta","version":"2.0.0","description":"","types":["movie"],"resources":["catalog","meta",{"name":"stream","types":["movie"],"idPrefixes":["lib:"]}],
@@ -92,6 +94,7 @@ class WatchTest {
                 }
             }
         }
+        AppGraph.skipTimes.base = server.url("/skips").toString()
         instrumentation.uiAutomation.executeShellCommand("settings put secure immersive_mode_confirmations confirmed").close()
         instrumentation.uiAutomation.grantRuntimePermission(instrumentation.targetContext.packageName, "android.permission.POST_NOTIFICATIONS")
     }
@@ -279,6 +282,27 @@ class WatchTest {
         // Nothing of it stays on the phone.
         val folder = File(instrumentation.targetContext.cacheDir, "torrents")
         compose.waitUntil(10_000) { folder.walk().none { it.isFile } }
+    }
+
+    @Test fun introsAndCreditsCanBeSkipped() {
+        addBoth()
+        compose.onNodeWithTag("shelves").performScrollToNode(hasText("New shows"))
+        waitFor("Harbour Lights")
+        compose.onNodeWithText("Harbour Lights").performClick()
+        waitFor("Episode one")
+        instrumentation.runOnMainSync { player.playFirst() }
+        compose.waitUntil(30_000) { player.skip != null }
+        assertEquals("Skip intro", player.skip!!.kind.label)
+        compose.waitUntilAtLeastOneExists(hasTestTag("skip"), 5_000)
+        shot("16-skip-intro")
+        compose.onNodeWithTag("skip").performClick()
+        compose.waitUntil(10_000) { player.positionMs in 20_000..24_000 && player.skip == null }
+        // By the credits there's nothing left but the next episode.
+        instrumentation.runOnMainSync { player.seekTo(26_000) }
+        waitFor("Next episode")
+        shot("17-next-episode")
+        compose.onNodeWithTag("skip").performClick()
+        compose.waitUntil(30_000) { player.episode?.number == 2 && player.playing?.name == "Episode two" && player.firstFrame }
     }
 
     @Test fun searchMergesEverySource() {
