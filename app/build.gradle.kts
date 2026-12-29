@@ -118,6 +118,7 @@ dependencies {
 
     // Unit tests (run on the computer)
     testImplementation("junit:junit:4.13.2")
+    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.1")
 
     // Instrumented tests (run on a phone or emulator)
     androidTestImplementation(platform("androidx.compose:compose-bom:2026.09.00"))
