@@ -18,6 +18,7 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import io.github.shoalapps.common.player.cast.Casting
 import io.github.shoalapps.cuttlecinema.player.Track
 import java.io.File
 import java.util.concurrent.TimeUnit
@@ -140,6 +141,7 @@ class WatchTest {
 
     @After fun stop() {
         instrumentation.runOnMainSync {
+            Casting.leave()
             player.close()
             AppGraph.nuvio.signOut()
             AppGraph.store.updateSettings { it.copy(subtitleLanguage = "") }
@@ -459,6 +461,55 @@ class WatchTest {
         assertTrue("${player.positionMs}", player.positionMs < 20_000)
         assertEquals(null, player.skipped)
         assertEquals(null, player.error)
+        instrumentation.runOnMainSync { player.close() }
+    }
+
+    /** A pretend one, so this is about where the film goes and what the buttons do, not whether a real TV plays it. */
+    @Test fun aTvTakesOverAndGivesBack() {
+        addBoth()
+        compose.onNodeWithTag("shelves").performScrollToNode(hasText("New shows"))
+        waitFor("Harbour Lights")
+        compose.onNodeWithText("Harbour Lights").performClick()
+        waitFor("Episode one")
+        instrumentation.runOnMainSync { player.playFirst() }
+        compose.waitUntil(30_000) { player.firstFrame && player.positionMs >= 2_000 }
+        PretendChromecast().use { tv ->
+            fun state() = "tv ${tv.told} ${tv.loads.map { "${it.title} ${it.type} ${it.startMs} ${it.answer} ${it.firstBytes}" }}, on ${player.onTv}, playing ${player.isPlaying} at ${player.positionMs}, ${Casting.stage} ${Casting.problem}, episode ${player.episode?.number}, " + player.player.describePicture()
+            fun wait(what: String, until: () -> Boolean) = assertTrue("$what: " + state(), runCatching { compose.waitUntil(30_000, until) }.isSuccess)
+
+            instrumentation.runOnMainSync { Casting.connect(instrumentation.targetContext, tv.tv) }
+            wait("goes over") { player.onTv && player.isPlaying }
+            tv.loads.single().let {
+                assertEquals("video/x-matroska", it.type)
+                assertEquals("1a45dfa3", it.firstBytes)
+                assertTrue(state(), it.startMs >= 2_000)
+            }
+            assertTrue(state(), player.player.paused)
+            compose.waitUntilAtLeastOneExists(hasTestTag("onTv"), 5_000)
+            shot("19-on-a-tv")
+
+            // The skip button works over there too.
+            instrumentation.runOnMainSync { player.seekTo(0) }
+            wait("has an intro to skip") { player.skip != null }
+            instrumentation.runOnMainSync { player.skip(player.skip!!) }
+            wait("skips it") { tv.positionMs in 20_000..30_000 }
+            instrumentation.runOnMainSync { player.togglePlay() }
+            wait("pauses") { !player.isPlaying && tv.told.last() == "PAUSE" }
+            instrumentation.runOnMainSync { player.togglePlay() }
+            wait("plays on") { player.isPlaying && tv.told.last() == "PLAY" }
+
+            tv.finish()
+            wait("goes on to the next one") { tv.loads.size == 2 && player.episode?.number == 2 && player.onTv && player.isPlaying }
+
+            instrumentation.runOnMainSync { player.seekTo(12_000) }
+            wait("moves") { tv.positionMs in 12_000..20_000 }
+            instrumentation.runOnMainSync { Casting.leave() }
+            wait("comes back") { !player.onTv && player.positionMs in 12_000..25_000 && player.paused }
+            wait("stops the TV") { "STOP" in tv.told }
+            instrumentation.runOnMainSync { player.togglePlay() }
+            val from = player.positionMs
+            wait("plays here again") { player.isPlaying && player.positionMs > from + 1_000 }
+        }
         instrumentation.runOnMainSync { player.close() }
     }
 

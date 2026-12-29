@@ -62,11 +62,15 @@ class MpvEngine(private val context: Context, private val events: Events) : MPVL
     var durationMs by mutableLongStateOf(0L); private set
     var bufferedMs by mutableLongStateOf(0L); private set
     var speed by mutableFloatStateOf(1f); private set
+    /** The picture's width over its height, or 0 until it's known. */
+    var aspect by mutableFloatStateOf(0f); private set
     var tracks by mutableStateOf<List<Track>>(emptyList()); private set
     /** The parts the file is divided in, if it says. */
     val chapters get() = Chapters.parse(mpv.getPropertyString("chapter-list"))
     /** What's open: its address, and what to send along to get it. */
     var source: Pair<String, Map<String, String>>? = null; private set
+    /** The kind of file it is, as mpv names it, such as "mkv" or "mov,mp4,m4a". */
+    val format: String? get() = mpv.getPropertyString("file-format")
     var error by mutableStateOf<String?>(null); private set
 
     private val main = Handler(Looper.getMainLooper())
@@ -109,6 +113,7 @@ class MpvEngine(private val context: Context, private val events: Events) : MPVL
         mpv.observeProperty("time-pos", MPVLib.MpvFormat.MPV_FORMAT_INT64)
         mpv.observeProperty("duration", MPVLib.MpvFormat.MPV_FORMAT_DOUBLE)
         mpv.observeProperty("demuxer-cache-time", MPVLib.MpvFormat.MPV_FORMAT_INT64)
+        mpv.observeProperty("video-params/aspect", MPVLib.MpvFormat.MPV_FORMAT_DOUBLE)
         mpv.observeProperty("speed", MPVLib.MpvFormat.MPV_FORMAT_DOUBLE)
         mpv.observeProperty("track-list", MPVLib.MpvFormat.MPV_FORMAT_NONE)
     }
@@ -170,12 +175,13 @@ class MpvEngine(private val context: Context, private val events: Events) : MPVL
         changed()
     }
 
-    fun play(url: String, headers: Map<String, String>, startMs: Long, wishes: Wishes = Wishes()) {
+    /** With [start] off it only opens, and stays paused. */
+    fun play(url: String, headers: Map<String, String>, startMs: Long, wishes: Wishes = Wishes(), start: Boolean = true) {
         val ready = prepared == Asked(url, headers, startMs, wishes) && error == null && (opening || loaded)
         prepared = null
         mpv.setPropertyString("cache-secs", "3600")
         if (!ready) open(url, headers, startMs, wishes)
-        resume()
+        if (start) resume() else pause()
     }
 
     private fun open(url: String, headers: Map<String, String>, startMs: Long, wishes: Wishes) {
@@ -381,6 +387,9 @@ class MpvEngine(private val context: Context, private val events: Events) : MPVL
         mpv.setPropertyString("vo", "gpu")
     }
 
+    /** Cuts the edges off the picture until there are no black bars: 0 shows all of it, 1 fills the screen. */
+    fun fill(amount: Float) = mpv.setPropertyString("panscan", "${amount.coerceIn(0f, 1f)}")
+
     private fun resize(width: Int, height: Int) = mpv.setPropertyString("android-surface-size", "${width}x$height")
 
     private fun hide() {
@@ -457,6 +466,7 @@ class MpvEngine(private val context: Context, private val events: Events) : MPVL
             when (property) {
                 "duration" -> durationMs = (value * 1000).toLong()
                 "speed" -> speed = value.toFloat()
+                "video-params/aspect" -> aspect = value.toFloat()
             }
             changed()
         }

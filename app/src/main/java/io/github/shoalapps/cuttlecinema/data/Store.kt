@@ -16,6 +16,8 @@ data class Settings(
     val backgroundPlay: Boolean = false,
     val swipeGestures: Boolean = false,
     val doubleTapSeconds: Int = 10,
+    /** Full screen cuts the picture's edges off instead of leaving black bars. Changed by pinching. */
+    val fillScreen: Boolean = false,
     /** Asks IntroDB when intros, recaps and credits are. */
     val skipButtons: Boolean = true,
     /** From before [intros]: jumps over every intro and recap without a tap. */

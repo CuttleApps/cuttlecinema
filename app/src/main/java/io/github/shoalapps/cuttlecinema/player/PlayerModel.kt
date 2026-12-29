@@ -7,6 +7,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import io.github.shoalapps.common.player.cast.CastSource
+import io.github.shoalapps.common.player.cast.CastVideo
+import io.github.shoalapps.common.player.cast.Casting
+import io.github.shoalapps.common.player.cast.WebFile
 import io.github.shoalapps.cuttlecinema.data.Alike
 import io.github.shoalapps.cuttlecinema.data.SourceException
 import io.github.shoalapps.cuttlecinema.data.Episode
@@ -100,19 +105,69 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
     /** It's open, so playing it takes no time. */
     val prepared get() = preparing && engine?.loaded == true
     private val shown get() = engine?.takeIf { !preparing }
-    val isPlaying get() = shown?.isPlaying == true
+    val isPlaying get() = if (onTv) Casting.remote.playing else shown?.isPlaying == true
     val error get() = torrentProblem ?: shown?.error
-    val positionMs get() = shown?.positionMs ?: 0
-    val durationMs get() = shown?.durationMs ?: 0
-    val bufferedMs get() = shown?.bufferedMs ?: 0
-    val buffering get() = playWhenFound || findingTorrent || starting || shown?.buffering == true
+    val positionMs get() = if (onTv) Casting.remote.positionMs else shown?.positionMs ?: 0
+    val durationMs get() = Casting.remote.durationMs.takeIf { onTv && it > 0 } ?: shown?.durationMs ?: 0
+    val bufferedMs get() = if (onTv) 0 else shown?.bufferedMs ?: 0
+    val buffering get() = playWhenFound || findingTorrent || starting || if (onTv) Casting.remote.waiting else shown?.buffering == true
     /** The last picture, while the next one is on its way. */
     val heldFrame get() = engine?.held
-    val firstFrame get() = shown?.firstFrame == true
+    val firstFrame get() = onTv || shown?.firstFrame == true
+    val aspect get() = shown?.aspect ?: 0f
+    fun fill(amount: Float) { engine?.fill(amount) }
     val speed get() = engine?.speed ?: 1f
     val tracks get() = shown?.tracks.orEmpty()
-    val paused get() = shown?.paused ?: true
+    val paused get() = if (onTv) !Casting.remote.playing && !Casting.remote.waiting else shown?.paused ?: true
     val opening get() = findingTorrent || starting || shown?.opening == true
+
+    // ---------------- On a TV ----------------
+    /** What's playing, as the TV knows it. New every time something is played. */
+    private var tvKey by mutableStateOf<Any?>(null)
+    /** The TV has it. mpv keeps the file open here, paused, because it knows the chapters and what kind of file it is. */
+    val onTv get() = Casting.on && tvKey != null && Casting.key === tvKey
+
+    init {
+        Casting.onEnded = { if (onTv) finish() }
+        scope.launch {
+            // What's playing goes over when a TV is connected, and so does anything played while it is.
+            snapshotFlow { tvKey.takeIf { Casting.on && playing != null && shown?.loaded == true } }.collect { if (it != null) toTv(it) }
+        }
+        scope.launch {
+            // Back on the phone, paused where the TV had got to.
+            snapshotFlow { Casting.left }.collect { left ->
+                if (left != null) {
+                    Casting.left = null
+                    if (left.key === tvKey) engine?.seekTo(left.positionMs, exact = true)
+                }
+            }
+        }
+        scope.launch { snapshotFlow { onTv }.collect { onSessionChange() } }
+    }
+
+    private fun toTv(key: Any) {
+        if (Casting.key === key) return
+        val title = title ?: return
+        val (url, headers) = engine?.source ?: return
+        val at = positionMs
+        engine?.pause()
+        val type = TvFormat.of(engine?.format)
+        if (type == null) {
+            Casting.refuse()
+            engine?.resume()
+            return
+        }
+        // A torrent is on this phone, where only the phone can get at it.
+        val source = if (playing?.torrent == true) CastSource.File(WebFile(url, headers), type) else CastSource.Web(url, type, headers)
+        val name = episode?.let { "${it.label} ${it.title}".trim() }?.ifEmpty { null }
+        Casting.play(key, CastVideo(name ?: title.name, source, if (name != null) title.name else title.releaseInfo, title.background ?: title.poster), at)
+    }
+
+    /** So that the last thing doesn't go on over there while the next is being found. */
+    private fun quietTv() {
+        if (onTv && !Casting.remote.ended) Casting.remote.pause()
+        tvKey = null
+    }
 
     // ---------------- Torrents ----------------
     private val torrentEngine = lazy(startTorrents)
@@ -157,7 +212,7 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
                 stopping?.join()
                 val address = torrents.open(version.url, version.fileIndex, version.filename, if (at > 0) resume?.fraction ?: 0f else 0f)
                 findingTorrent = false
-                player.play(address, emptyMap(), at, wishes())
+                player.play(address, emptyMap(), at, wishes(), start = !Casting.on)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -396,7 +451,7 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
     fun unskip() {
         val back = skipped ?: return
         skipped = null
-        player.seekTo(back.startMs, exact = true)
+        goTo(back.startMs, exact = true)
     }
 
     private fun clearSkips() {
@@ -416,7 +471,7 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
             done?.let { moveOn(it, next) }
             playFirst()
         } else {
-            player.seekTo(what.endMs?.coerceAtMost(durationMs) ?: durationMs, exact = true)
+            goTo(what.endMs?.coerceAtMost(durationMs) ?: durationMs, exact = true)
         }
     }
 
@@ -615,7 +670,9 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
         tellStopped()
         finished = false
         playWhenFound = false
+        quietTv()
         playing = next
+        tvKey = Any()
         preparing = false
         // If it's still being looked for, playing it waits for that instead of starting over.
         if (next != early) forgetEarly()
@@ -630,7 +687,7 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
         when {
             next.torrent -> playTorrent(next, at)
             next.own != null -> playOwn(next, at)
-            else -> player.play(next.url, next.headers, at, wishes())
+            else -> player.play(next.url, next.headers, at, wishes(), start = !Casting.on)
         }
         // Only now, or it would still see the last one.
         watchSkips()
@@ -664,7 +721,7 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
             // It may still play when the server can't say more about it. If not, the player says so.
             val link = try { source?.start(version) } catch (e: SourceException) { null }
             starting = false
-            player.play(link ?: version.url, version.headers, at, wishes())
+            player.play(link ?: version.url, version.headers, at, wishes(), start = !Casting.on)
         }
     }
 
@@ -676,6 +733,8 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
             playing == null -> playFirst()
             // Nothing to pause yet, so it's called off.
             findingTorrent || starting -> stopPlayback()
+            // Over, or the TV couldn't play it: sent again.
+            onTv -> if (Casting.remote.ended) playing?.let(::play) else { Casting.remote.toggle(); savePosition() }
             isPlaying || (opening && !paused) -> { player.pause(); savePosition() }
             // Finished, or failed: start the same version again.
             !player.loaded && !opening -> playing?.let(::play)
@@ -683,14 +742,18 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
         }
     }
 
-    fun pause() { if (started) { player.pause(); savePosition() } }
-    fun seekTo(ms: Long) { player.seekTo(ms); savePosition() }
-    fun seekBy(ms: Long) { player.seekTo(positionMs + ms, exact = true) }
+    fun pause() { if (started) { if (onTv) Casting.remote.pause() else player.pause(); savePosition() } }
+    fun seekTo(ms: Long) { goTo(ms); savePosition() }
+    fun seekBy(ms: Long) { goTo(positionMs + ms, exact = true) }
+    private fun goTo(ms: Long, exact: Boolean = false) {
+        if (onTv) Casting.remote.seekTo(ms.coerceIn(0, durationMs.takeIf { it > 0 } ?: Long.MAX_VALUE)) else player.seekTo(ms, exact)
+    }
     fun changeSpeed(value: Float) = player.changeSpeed(value)
 
     private var speedBeforeHold: Float? = null
     /** Double speed for as long as a finger is held on the video. */
     fun holdFast(held: Boolean): Boolean {
+        if (onTv) return Casting.remote.hold(held)
         if (held) {
             if (!isPlaying) return false
             speedBeforeHold = speed
@@ -786,6 +849,7 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
 
     private fun stopPlayback(keepTorrent: Boolean = false) {
         savePosition()
+        quietTv()
         tellStopped()
         saver?.cancel()
         subtitleJob?.cancel()
@@ -804,7 +868,10 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
     }
 
     fun close() {
+        val tv = onTv
         stopPlayback()
+        // Closing it closes it on the TV too.
+        if (tv) Casting.leave()
         clear()
         fullscreen = false
         sheetVisible = false
@@ -814,15 +881,20 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
 
     override fun onFailed(code: Int) {
         // Nobody asked for it yet. If they do, it's tried again, and says so then.
-        if (playing == null) return
+        if (playing == null || onTv) return
         val from = versions.firstOrNull { s -> s.versions.any { it == playing } }
         log.failed(from?.source?.key, Step.PLAYING, title?.type, Fault.PLAYER, code)
     }
 
     override fun onChanged() = onSessionChange()
 
-    override fun onEnded() {
+    /** Not while the TV has it: only the TV knows when that's over. */
+    override fun onEnded() { if (!onTv) finish() }
+
+    private fun finish() {
         if (playing == null) return
+        // Playing it again then starts afresh, wherever that is.
+        if (onTv) engine?.stop()
         finished = true
         tellStopped(atEnd = true)
         saver?.cancel()

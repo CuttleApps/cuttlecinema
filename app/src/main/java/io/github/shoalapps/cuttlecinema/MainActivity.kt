@@ -57,12 +57,12 @@ class MainActivity : ComponentActivity() {
         addOnPictureInPictureModeChangedListener { info ->
             inPip.value = info.isInPictureInPictureMode
             // Left while the app isn't on screen: the little window was closed.
-            if (!info.isInPictureInPictureMode && !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) player.pause()
+            if (!player.onTv && !info.isInPictureInPictureMode && !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) player.pause()
         }
 
         // Android 12+: slide into picture-in-picture automatically when leaving part way through.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) lifecycleScope.launch {
-            combine(snapshotFlow { player.isPlaying }, AppGraph.store.settings) { playing, settings -> playing && settings.autoPip }
+            combine(snapshotFlow { player.isPlaying && !player.onTv }, AppGraph.store.settings) { playing, settings -> playing && settings.autoPip }
                 .distinctUntilChanged()
                 .collect { setPictureInPictureParams(pip().setAutoEnterEnabled(it).setSeamlessResizeEnabled(true).build()) }
         }
@@ -88,13 +88,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && player.isPlaying && AppGraph.store.settings.value.autoPip) enterPictureInPictureMode(pip().build())
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && player.isPlaying && !player.onTv && AppGraph.store.settings.value.autoPip) enterPictureInPictureMode(pip().build())
     }
 
     override fun onStop() {
         super.onStop()
         player.savePosition()
-        if (!AppGraph.store.settings.value.backgroundPlay && !isInPictureInPictureMode && !isChangingConfigurations) player.pause()
+        if (!player.onTv && !AppGraph.store.settings.value.backgroundPlay && !isInPictureInPictureMode && !isChangingConfigurations) player.pause()
     }
 
     override fun onDestroy() {

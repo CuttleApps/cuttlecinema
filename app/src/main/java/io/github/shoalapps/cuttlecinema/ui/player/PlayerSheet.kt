@@ -23,12 +23,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.awaitVerticalTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
-import androidx.compose.foundation.gestures.verticalDrag
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -82,7 +78,6 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
@@ -101,6 +96,17 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import coil3.compose.AsyncImage
 import io.github.shoalapps.common.expressive.rememberMorphShape
+import io.github.shoalapps.common.player.FullscreenVideo
+import io.github.shoalapps.common.player.SheetSwipe
+import io.github.shoalapps.common.player.cast.OnTvCover
+import io.github.shoalapps.common.player.fillScale
+import io.github.shoalapps.common.player.sheetDrag
+import io.github.shoalapps.common.player.swipeDownToExit
+import androidx.compose.material.icons.rounded.CastConnected
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
 import io.github.shoalapps.common.ui.LocalisedIcon as Icon
 import io.github.shoalapps.common.ui.LocalisedText as Text
 import io.github.shoalapps.cuttlecinema.AppGraph
@@ -181,8 +187,11 @@ fun PlayerSheet(
             Modifier.fillMaxSize().background(Color.Black)
                 .then(if (swipeControls) Modifier else Modifier.swipeDownToExit(exitFullscreen)),
         ) {
-            VideoSurface(vm, Modifier.fillMaxSize())
-            PlayerControls(vm, fullscreen = true, onCollapse = exitFullscreen)
+            FullscreenVideo(
+                vm.aspect, AppGraph.store.settings.collectAsState().value.fillScreen,
+                onFills = { fills -> AppGraph.store.updateSettings { it.copy(fillScreen = fills) } },
+                picture = { zoom -> FilledSurface(vm, zoom) },
+            ) { PlayerControls(vm, fullscreen = true, onCollapse = exitFullscreen) }
         }
         return
     }
@@ -512,6 +521,21 @@ private fun MiniInfo(vm: PlayerModel, modifier: Modifier) {
     }
 }
 
+/** The picture in full screen. mpv does the zooming itself, so subtitles stay whole and in sight. */
+@Composable
+private fun FilledSurface(vm: PlayerModel, zoom: () -> Float) {
+    val big by rememberUpdatedState(zoom)
+    var size by remember { mutableStateOf(IntSize.Zero) }
+    LaunchedEffect(vm) {
+        snapshotFlow {
+            val most = fillScale(size.width.toFloat(), size.height.toFloat(), vm.aspect)
+            if (most > 1f) (big() - 1f) / (most - 1f) else 0f
+        }.collect(vm::fill)
+    }
+    DisposableEffect(vm) { onDispose { vm.fill(0f) } }
+    VideoSurface(vm, Modifier.fillMaxSize().onSizeChanged { size = it })
+}
+
 /** The picture, drawn onto a TextureView so it moves smoothly with the sheet. mpv keeps its shape. */
 @Composable
 fun VideoSurface(vm: PlayerModel, modifier: Modifier = Modifier) {
@@ -527,6 +551,10 @@ fun VideoSurface(vm: PlayerModel, modifier: Modifier = Modifier) {
         // The title's own picture until the film's first one.
         AnimatedVisibility(!vm.firstFrame && held == null, enter = fadeIn(), exit = fadeOut()) {
             AsyncImage(vm.artwork, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        }
+        if (vm.onTv) BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+            // The mini player has no room for the TV's name.
+            if (maxWidth < 220.dp) Icon(Icons.Rounded.CastConnected, "Playing on a TV", tint = Color.White) else OnTvCover()
         }
         // A torrent can take a while to start, so it says how it's doing.
         vm.torrentStatus?.takeIf { vm.buffering && vm.error == null }?.let { status ->
@@ -605,22 +633,4 @@ private suspend fun awaitUpright(context: android.content.Context) {
     if (!listener.canDetectOrientation()) { delay(2500); return }
     listener.enable()
     try { turned.receive() } finally { listener.disable() }
-}
-
-/**
- * Swiping down leaves full screen. A swipe that begins at the very top is left to Android, which
- * uses it to bring back the status bar and notifications.
- */
-private fun Modifier.swipeDownToExit(onExit: () -> Unit): Modifier = pointerInput(Unit) {
-    awaitEachGesture {
-        val down = awaitFirstDown(requireUnconsumed = false)
-        if (down.position.y < 48.dp.toPx()) return@awaitEachGesture
-        val start = awaitVerticalTouchSlopOrCancellation(down.id) { change, over -> if (over > 0) change.consume() }
-            ?: return@awaitEachGesture
-        var left = false
-        verticalDrag(start.id) { change ->
-            change.consume()
-            if (!left && change.position.y - down.position.y > 56.dp.toPx()) { left = true; onExit() }
-        }
-    }
 }
