@@ -6,6 +6,7 @@ object Merge {
     fun titles(first: Title, second: Title) = first.copy(
         refs = refs(first.refs, second.refs),
         imdb = first.imdb ?: second.imdb,
+        linkedImdb = first.linkedImdb ?: second.linkedImdb,
         poster = first.poster ?: second.poster,
         background = first.background ?: second.background,
         description = first.description ?: second.description,
@@ -27,18 +28,35 @@ object Merge {
     }
 
     /** One entry for each title, in the order they first appear. */
-    fun list(titles: List<Title>): List<Title> {
+    fun list(all: List<Title>): List<Title> {
+        val titles = editions(all)
         val merged = mutableListOf<Title>()
         val byImdb = HashMap<Pair<String, String>, Int>()
         val byRef = HashMap<Triple<String, String, String>, Int>()
         titles.forEach { t ->
             val at = t.imdb?.let { byImdb[t.type to it] }
+                ?.takeIf { merged[it].sameAs(t) }
                 ?: t.refs.firstNotNullOfOrNull { byRef[Triple(t.type, it.source, it.id)] }?.takeIf { merged[it].sameAs(t) }
             val index = if (at == null) { merged += t; merged.lastIndex } else { merged[at] = titles(merged[at], t); at }
             merged[index].imdb?.let { byImdb[t.type to it] = index }
             merged[index].refs.forEach { byRef[Triple(t.type, it.source, it.id)] = index }
         }
         return merged
+    }
+
+    /**
+     * When one source lists several titles under one IMDb id, they're versions of it, such as another cut
+     * or a dub. The id then can't tell which is which, so it's kept only as a link.
+     */
+    private fun editions(all: List<Title>): List<Title> {
+        val ids = HashMap<Triple<String, String, String>, MutableSet<String>>()
+        all.forEach { t -> (t.imdb ?: t.linkedImdb)?.let { imdb -> t.refs.forEach { ids.getOrPut(Triple(t.type, imdb, it.source), ::mutableSetOf) += it.id } } }
+        return all.map { t ->
+            val imdb = t.imdb
+            // The one that has the IMDb id as its own is the real thing.
+            if (imdb == null || t.refs.any { it.id == imdb } || t.refs.none { ids[Triple(t.type, imdb, it.source)]!!.size > 1 }) t
+            else t.copy(imdb = null, linkedImdb = imdb)
+        }
     }
 
     fun pages(first: TitlePage, second: TitlePage): TitlePage =

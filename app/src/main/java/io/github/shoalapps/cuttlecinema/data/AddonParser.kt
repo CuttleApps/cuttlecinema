@@ -152,13 +152,13 @@ object AddonParser {
     private val inLink = Regex("imdb\\.com/(?:[a-z-]+/)?title/(tt\\d+)")
     private val inVideo = Regex("(tt\\d+)(?::\\d+){0,2}")
 
-    /**
-     * The IMDb id, which is what most add-ons with streams ask for. Add-ons with ids of their own
-     * often give it beside them, but in different places.
-     */
+    /** The IMDb id, which is what most add-ons with streams ask for. */
     private fun imdb(o: JsonObject, id: String): String? =
         listOf(id, o.text("imdb_id"), o.text("imdbId")).firstOrNull { it != null && imdbId.matches(it) }
-            ?: o.objects("links").filter { it.text("category").equals("imdb", true) }.firstNotNullOfOrNull { l -> l.text("url")?.let(inLink::find)?.groupValues?.get(1) }
+
+    /** One it links to. That can be the show it was cut from, so it isn't taken as its own. */
+    private fun linkedImdb(o: JsonObject): String? =
+        o.objects("links").filter { it.text("category").equals("imdb", true) }.firstNotNullOfOrNull { l -> l.text("url")?.let(inLink::find)?.groupValues?.get(1) }
             // Only when they all agree: a collection can list the videos of several titles.
             ?: (o.objects("videos").mapNotNull { it.text("id") } + listOfNotNull(o.obj("behaviorHints")?.text("defaultVideoId")))
                 .map { inVideo.matchEntire(it)?.groupValues?.get(1) }.distinct().singleOrNull()
@@ -172,6 +172,7 @@ object AddonParser {
             name = o.text("name") ?: return null,
             refs = listOf(Ref(source, id, o.obj("behaviorHints")?.text("defaultVideoId"))),
             imdb = imdb(o, id),
+            linkedImdb = linkedImdb(o),
             poster = web(o.text("poster")),
             background = web(o.text("background")),
             description = o.text("description"),
