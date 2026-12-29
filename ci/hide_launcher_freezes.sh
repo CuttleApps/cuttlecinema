@@ -7,3 +7,5 @@ adb shell cmd uimode night yes
 sleep 2
 adb shell cmd uimode night no
 sleep 2
+# A box that was already up stays, unless the launcher it's about is stopped.
+adb shell am force-stop com.google.android.apps.nexuslauncher
