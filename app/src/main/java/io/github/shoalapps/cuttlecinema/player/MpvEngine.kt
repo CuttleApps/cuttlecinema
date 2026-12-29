@@ -14,11 +14,15 @@ import android.os.PowerManager
 import android.util.Base64
 import android.view.Surface
 import android.view.TextureView
+import android.view.ViewGroup
+import android.widget.FrameLayout
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import dev.jdtech.mpv.MPVLib
 import java.io.File
 import java.security.KeyStore
@@ -132,6 +136,7 @@ class MpvEngine(private val context: Context, private val events: Events) : MPVL
     fun play(url: String, headers: Map<String, String>, startMs: Long) {
         // The player only opens web addresses, whatever an add-on sends.
         require(url.startsWith("https://", true) || url.startsWith("http://", true))
+        hold()
         error = null
         opening = true
         loaded = false
@@ -179,6 +184,7 @@ class MpvEngine(private val context: Context, private val events: Events) : MPVL
         paused = true
         tracks = emptyList()
         error = null
+        held = null
         changed()
     }
 
@@ -235,43 +241,86 @@ class MpvEngine(private val context: Context, private val events: Events) : MPVL
 
     // ---------------- Picture ----------------
 
-    private var view: TextureView? = null
-    private var surface: Surface? = null
-
     /**
-     * Draws on [target]. A page and full screen each have their own view, and the new one can arrive
-     * before the old one has gone, so only the latest counts.
+     * The one view the picture is drawn in. A page, full screen and picture-in-picture each have a
+     * place for it, and it's moved between them. A view for each would make mpv stop its picture and
+     * decoder and start them again, which looks like buffering.
      */
-    fun attach(target: TextureView) {
-        view = target
-        target.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-            override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
-                if (view === target) show(texture, width, height)
-            }
-            override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) {
-                if (view === target) resize(width, height)
-            }
-            override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
-                if (view === target) hide()
-                return true
-            }
-            override fun onSurfaceTextureUpdated(texture: SurfaceTexture) {
-                if (view === target && drawing && !firstFrame) firstFrame = true
-            }
-        }
-        target.surfaceTexture?.let { show(it, target.width, target.height) }
+    private val view by lazy {
+        TextureView(context).apply { surfaceTextureListener = Listener() }
+    }
+    /** What mpv draws on. It outlives the view leaving one place for the next. */
+    private var texture: SurfaceTexture? = null
+    private var surface: Surface? = null
+    /** The last picture, to look at until the next one: while moving, and while another stream opens. */
+    var held by mutableStateOf<ImageBitmap?>(null); private set
+    /** How many times mpv has had to start its picture. For tests. */
+    var pictureStarts = 0; private set
+
+    /** Moves the picture into [place]. The new place can appear before the old one has gone, so the latest wins. */
+    fun attach(place: FrameLayout) {
+        if (view.parent === place) return
+        hold()
+        (view.parent as? ViewGroup)?.removeView(view)
+        // Given back before the view is on screen again. Later, it would listen for pictures on a texture of its own.
+        texture?.let { main.removeCallbacks(leave); if (view.surfaceTexture !== it) view.setSurfaceTexture(it) }
+        place.addView(view, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
     }
 
-    fun detach(target: TextureView) {
-        if (view !== target) return
-        view = null
+    fun detach(place: FrameLayout) {
+        if (view.parent === place) place.removeView(view)
+    }
+
+    /** Where the picture has got to, for a test that can't find it. */
+    fun describePicture() = "first $firstFrame, drawing $drawing, starts $pictureStarts, held ${held != null}, view ${view.width}x${view.height} available ${view.isAvailable} " +
+        "attached ${view.isAttachedToWindow} shown ${view.isShown} kept ${texture === view.surfaceTexture}, mpv ${mpv.getPropertyString("vo")} ${mpv.getPropertyString("android-surface-size")} ${mpv.getPropertyString("hwdec-current")}, " +
+        "middle " + (runCatching { view.getBitmap(9, 9)?.getPixel(4, 4)?.toUInt()?.toString(16) }.getOrNull() ?: "none")
+
+    private fun hold() {
+        if (!firstFrame || !view.isAvailable || view.width == 0) return
+        val scale = minOf(1f, 960f / view.width)
+        held = runCatching { view.getBitmap((view.width * scale).toInt(), (view.height * scale).toInt()) }.getOrNull()?.asImageBitmap()
+    }
+
+    /** Nowhere to draw for a while, so mpv stops drawing: it would wait forever for someone to look. */
+    private val leave = Runnable {
         hide()
+        texture?.release()
+        texture = null
+    }
+
+    private inner class Listener : TextureView.SurfaceTextureListener {
+        override fun onSurfaceTextureAvailable(fresh: SurfaceTexture, width: Int, height: Int) {
+            main.removeCallbacks(leave)
+            val kept = texture
+            if (kept == null) {
+                texture = fresh
+                show(fresh, width, height)
+            } else {
+                if (kept !== fresh) view.setSurfaceTexture(kept)
+                resize(width, height)
+            }
+        }
+        override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) = resize(width, height)
+        override fun onSurfaceTextureDestroyed(old: SurfaceTexture): Boolean {
+            // Not ours to keep if it's the short-lived one a view makes before it's given the kept one.
+            if (old !== texture) return true
+            main.removeCallbacks(leave)
+            main.postDelayed(leave, MOVE_MS)
+            return false
+        }
+        override fun onSurfaceTextureUpdated(texture: SurfaceTexture) {
+            if (!drawing) return
+            if (!firstFrame) firstFrame = true
+            if (held != null) held = null
+        }
     }
 
     private fun show(texture: SurfaceTexture, width: Int, height: Int) {
         hide()
         val fresh = Surface(texture)
         surface = fresh
+        pictureStarts++
         mpv.attachSurface(fresh)
         resize(width, height)
         mpv.setPropertyString("force-window", "yes")
@@ -365,5 +414,9 @@ class MpvEngine(private val context: Context, private val events: Events) : MPVL
         events.onChanged()
     }
 
-    private companion object { const val WAKE_LIMIT_MS = 6 * 60 * 60 * 1000L }
+    private companion object {
+        /** Long enough for the picture to reach its next place. */
+        const val MOVE_MS = 700L
+        const val WAKE_LIMIT_MS = 6 * 60 * 60 * 1000L
+    }
 }

@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -49,8 +50,11 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay10
+import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
@@ -83,6 +87,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
@@ -286,6 +291,7 @@ fun PlayerControls(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
+                        SkipButton(vm)
                         IconButton(onClick = {
                             options = "subtitles"
                             poke++
@@ -315,6 +321,9 @@ fun PlayerControls(
                 }
             }
         }
+
+        // On its own while the controls are away. With them, it's in their bottom row.
+        if (!visible && !holding) SkipButton(vm, Modifier.align(Alignment.BottomEnd).padding(if (fullscreen) 24.dp else 12.dp))
 
         if (vm.buffering && !visible) {
             Box(
@@ -351,6 +360,21 @@ fun PlayerControls(
     }
 
     options?.let { page -> PlayerOptionsSheet(vm, page) { options = null } }
+}
+
+@Composable
+private fun SkipButton(vm: PlayerModel, modifier: Modifier = Modifier) {
+    val skip = vm.skip ?: return
+    Button(
+        onClick = { vm.skip(skip) },
+        colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black),
+        contentPadding = PaddingValues(start = 12.dp, end = 16.dp),
+        modifier = modifier.height(40.dp).testTag("skip"),
+    ) {
+        Icon(Icons.Rounded.SkipNext, null, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(if (vm.leadsOn(skip)) "Next episode" else skip.kind.label, maxLines = 1)
+    }
 }
 
 /** Leftover fraction of a volume step between drag events. */
