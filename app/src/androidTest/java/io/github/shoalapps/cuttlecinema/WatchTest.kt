@@ -111,7 +111,9 @@ class WatchTest {
         }
         AppGraph.nuvioApi.base = server.url("/nuvio").toString()
         AppGraph.skipTimes.base = server.url("/skips").toString()
-        instrumentation.uiAutomation.executeShellCommand("settings put secure immersive_mode_confirmations confirmed").close()
+        shell("settings put secure immersive_mode_confirmations confirmed")
+        // Its offer to save a password would stay in front of the app for the rest of the tests.
+        shell("settings put secure autofill_service null")
         instrumentation.uiAutomation.grantRuntimePermission(instrumentation.targetContext.packageName, "android.permission.POST_NOTIFICATIONS")
     }
 
@@ -127,6 +129,9 @@ class WatchTest {
         runCatching { server.shutdown() }
         seeder?.stop()
     }
+
+    private fun shell(command: String) =
+        android.os.ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command)).bufferedReader().use { it.readText() }
 
     private fun shot(name: String) {
         compose.waitForIdle()
@@ -153,7 +158,9 @@ class WatchTest {
         shot("no-picture")
         var state = ""
         instrumentation.runOnMainSync { state = player.player.describePicture() }
-        throw AssertionError("No picture: $what ($state)")
+        // Something of the phone's own can be in front.
+        val front = shell("dumpsys window").lines().filter { "mCurrentFocus" in it || "mFocusedApp" in it }.joinToString { it.trim() }
+        throw AssertionError("No picture: $what ($state) in front: $front")
     }
 
     /** In and out of full screen, and into the mini player, without the player starting its picture again or stopping to load. */
