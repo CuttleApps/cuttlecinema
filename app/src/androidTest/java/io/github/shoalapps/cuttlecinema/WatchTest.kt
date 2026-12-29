@@ -394,7 +394,7 @@ class WatchTest {
         waitFor("The good copy")
         shot("20-server-film")
         instrumentation.runOnMainSync { player.playFirst() }
-        compose.waitUntil(20_000) { player.positionMs > 1_000 }
+        compose.waitUntil(20_000) { player.firstFrame && player.positionMs > 1_000 }
         waitForPicture("from a media server")
         instrumentation.runOnMainSync { player.seekTo(12_000); player.close() }
         compose.waitUntil(10_000) { sent.any { it.first == "/home/Sessions/Playing/Stopped" } }
@@ -425,7 +425,8 @@ class WatchTest {
         assertEquals(listOf("Low Water"), AppGraph.nuvio.library.map { it.name })
         // What's watched here goes back, and that's the only thing that's ever written there.
         instrumentation.runOnMainSync { player.open(AppGraph.store.watching.value.first().title); player.playFirst() }
-        compose.waitUntil(20_000) { player.positionMs > 500 }
+        // The player remembers its last position until a new film has opened.
+        compose.waitUntil(20_000) { player.firstFrame && player.positionMs in 500..14_000 }
         instrumentation.runOnMainSync { player.seekTo(15_000) }
         compose.waitUntil(10_000) { player.positionMs > 15_500 }
         instrumentation.runOnMainSync { player.pause(); player.close() }
