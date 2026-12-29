@@ -22,6 +22,28 @@ class MergeTest {
         assertTrue(film("a", "1").sameAs(film("a", "1", imdb = "tt1")))
     }
 
+    private fun list(metas: String, source: String = "a") = AddonParser.titles("""{"metas":[$metas]}""", "series", source)
+
+    @Test fun versionsOfOneShowStayApart() {
+        val link = """"links":[{"name":"8.9","category":"imdb","url":"https://www.imdb.com/title/tt0000009/"}]"""
+        val linked = list("""{"id":"cut","name":"Cut",$link},{"id":"cut-dub","name":"Cut (dub)",$link},{"id":"cut-long","name":"Cut (long)",$link}""")
+        val numbered = list("""{"id":"cut","name":"Cut","imdb_id":"tt0000009"},{"id":"cut-dub","name":"Cut (dub)","imdb_id":"tt0000009"}""")
+        val show = list("""{"id":"tt0000009","name":"The show"}""", "b")
+        for (cuts in listOf(linked, numbered)) {
+            val names = cuts.map { it.name }
+            assertEquals(names, Merge.list(cuts).map { it.name })
+            // Page by page, and beside the show they were cut from, in either order.
+            assertEquals(names, cuts.fold(emptyList<Title>()) { all, t -> Merge.list(all + t) }.map { it.name })
+            assertEquals(names + "The show", Merge.list(cuts + show).map { it.name })
+            assertEquals(listOf("The show") + names, Merge.list(show + cuts).map { it.name })
+            assertEquals(cuts.size, Merge.list(cuts).map { it.key }.distinct().size)
+            assertFalse(cuts[0].sameAs(cuts[1]))
+            // So being part way through one says nothing about the other.
+            val watching = cuts.fold(emptyList<Watching>()) { all, t -> WatchList.update(all, Watching(t, "1:1", "", 60_000, 600_000)) }
+            assertEquals(cuts.size, watching.size)
+        }
+    }
+
     @Test fun aFilmAndAShowAreNeverTheSame() {
         assertEquals(2, Merge.list(listOf(film("a", "tt1", "tt1"), film("a", "tt1", "tt1").copy(type = "series"))).size)
     }

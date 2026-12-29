@@ -211,7 +211,13 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
                         if (known.isNotEmpty()) {
                             val page = known.reduce(Merge::pages)
                             // It keeps the name you tapped, whatever the others call it.
-                            title = Merge.titles(page.title, opened).copy(name = opened.name.ifEmpty { page.title.name })
+                            val whole = Merge.titles(page.title, opened)
+                            title = whole.copy(
+                                name = opened.name.ifEmpty { page.title.name },
+                                refs = Merge.titles(opened, page.title).refs,
+                                // Opened as one of several versions, so it doesn't turn into the usual one.
+                                imdb = if (opened.imdb == null && opened.linkedImdb != null) null else whole.imdb,
+                            )
                             episodes = page.episodes
                         }
                         // Where you left off may be an episode that only a slower source knows about.
@@ -263,13 +269,18 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
         if (episode == null && (title.type == "series" || episodeKey != null)) return
         val before = versions.associateBy { it.source.key }
         val asks = mutableListOf<SourceVersions>()
-        versions = store.sources.value.mapNotNull { (source) ->
-            val ask = source.versionsKey(title, episode)
+        val sources = store.sources.value.map { it.source }
+        // A cut of a show numbers its episodes in its own way, so the show's number would find the wrong ones.
+        // It's only worth a try when nobody can be asked by the ids it came with.
+        val sure = title.copy(linkedImdb = null)
+        val about = if (episode != null && sources.any { it.versionsKey(sure, episode) != null }) sure else title
+        versions = sources.mapNotNull { source ->
+            val ask = source.versionsKey(about, episode)
             // Sent along with the details, so there's nothing to wait for.
             val sent = pages[source.key]?.episodes?.firstOrNull { it.key == episode?.key }?.versions.orEmpty()
             val known = before[source.key]
             when {
-                ask == null && sent.isEmpty() -> source.takeIf { !loadingPage }?.missingIds(title, episode)?.let { takes ->
+                ask == null && sent.isEmpty() -> source.takeIf { !loadingPage }?.missingIds(about, episode)?.let { takes ->
                     log.missingIds(source.key, title.type, listOfNotNull(title.imdb) + title.refs.map { it.id } + episode?.refs.orEmpty().map { it.id }, takes)
                     SourceVersions(source, null, unasked = true)
                 }
@@ -282,7 +293,7 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
             versionJobs.remove(entry.source.key)?.cancel()
             versionJobs[entry.source.key] = scope.launch {
                 val answer = try {
-                    entry.copy(versions = (entry.versions + entry.source.versions(title, episode)).distinct(), loading = false)
+                    entry.copy(versions = (entry.versions + entry.source.versions(about, episode)).distinct(), loading = false)
                 } catch (e: SourceException) { entry.copy(problem = e.message, loading = false) }
                 versions = versions.map { if (it.source.key == entry.source.key) answer else it }
                 playIfWaiting()

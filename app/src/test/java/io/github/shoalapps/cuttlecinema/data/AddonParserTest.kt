@@ -81,7 +81,7 @@ class AddonParserTest {
     }
 
     @Test fun findsTheImdbIdWhereverItIs() {
-        fun imdb(meta: String) = AddonParser.page("""{"meta":{"id":"tmdb:5","type":"series","name":"Show",$meta}}""", "series", "src")!!.title.imdb
+        fun imdb(meta: String) = AddonParser.page("""{"meta":{"id":"tmdb:5","type":"series","name":"Show",$meta}}""", "series", "src")!!.title.also { assertNull(it.imdb) }.linkedImdb
         assertEquals("tt77", imdb(""""links":[{"name":"8.1","category":"imdb","url":"https://www.imdb.com/title/tt77/"}]"""))
         assertEquals("tt77", imdb(""""videos":[{"id":"tt77:1:1"},{"id":"tt77:1:2"}]"""))
         assertNull(imdb(""""videos":[{"id":"tt77:1:1"},{"id":"tt78:1:1"}]"""))

@@ -17,6 +17,11 @@ data class Title(
     val refs: List<Ref>,
     /** "tt0063350": what makes a title from one source the same as a title from another. */
     val imdb: String? = null,
+    /**
+     * An IMDb id this has something to do with, but isn't sure to be: several cuts of one show can all
+     * link to it. Good for looking things up, never for deciding that two titles are the same.
+     */
+    val linkedImdb: String? = null,
     val poster: String? = null,
     val background: String? = null,
     val description: String? = null,
@@ -28,10 +33,15 @@ data class Title(
     val directors: List<String> = emptyList(),
 ) {
     /** For lists on screen, and for remembering where you got to. */
-    val key get() = "$type|" + (imdb ?: refs.first().let { "${it.id}|${it.source.hashCode()}" })
+    val key get() = "$type|" + refs.first().let { "${it.id}|${it.source.hashCode()}" }
 
-    fun sameAs(other: Title) = type == other.type &&
-        (if (imdb != null && other.imdb != null) imdb == other.imdb else refs.any { a -> other.refs.any { it.source == a.source && it.id == a.id } })
+    fun sameAs(other: Title): Boolean {
+        if (type != other.type) return false
+        if (refs.any { a -> other.refs.any { it.source == a.source && it.id == a.id } }) return true
+        // What one source lists as two things are two things, whatever number they share.
+        if (refs.any { a -> other.refs.any { it.source == a.source } }) return false
+        return imdb != null && imdb == other.imdb
+    }
 }
 
 data class Episode(

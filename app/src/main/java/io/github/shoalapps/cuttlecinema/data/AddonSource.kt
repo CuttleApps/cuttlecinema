@@ -60,8 +60,9 @@ class AddonSource(val manifest: Manifest, private val client: AddonClient, priva
     private fun titleIds(title: Title) = (own(title.refs).map { it.id } + listOfNotNull(title.imdb) + title.refs.map { it.id }).distinct()
 
     private fun videoIds(title: Title, episode: Episode?): List<String> {
-        if (episode == null) return (own(title.refs).map { it.videoId ?: it.id } + listOfNotNull(title.imdb) + title.refs.map { it.videoId ?: it.id }).distinct()
-        val numbered = if (title.imdb != null && episode.season != null && episode.number != null) "${title.imdb}:${episode.season}:${episode.number}" else null
+        val imdb = title.imdb ?: title.linkedImdb
+        if (episode == null) return (own(title.refs).map { it.videoId ?: it.id } + listOfNotNull(imdb) + title.refs.map { it.videoId ?: it.id }).distinct()
+        val numbered = if (imdb != null && episode.season != null && episode.number != null) "$imdb:${episode.season}:${episode.number}" else null
         return (own(episode.refs).map { it.id } + listOfNotNull(numbered) + episode.refs.map { it.id }).distinct()
     }
 
@@ -94,9 +95,12 @@ class AddonSource(val manifest: Manifest, private val client: AddonClient, priva
     override suspend fun versions(title: Title, episode: Episode?): List<Version> {
         val asks = asks("stream", title, episode)
         if (asks.isEmpty()) return emptyList()
-        var found = emptyList<Version>()
-        // It may know this by another id than the first.
-        for ((type, id) in asks.take(3)) {
+        // It can list one episode more than once, such as a longer cut beside the usual one. Each has its own streams.
+        val ids = own(episode?.refs ?: title.refs).map { it.videoId ?: it.id }
+        val (own, others) = asks.partition { (type, id) -> type == asks.first().first && id in ids }
+        var found = own.take(MOST_CUTS).flatMap { (type, id) -> ask(Step.VERSIONS, "stream", type, id, read = AddonParser::versions) }.distinct()
+        // Or it knows this by another id.
+        if (found.isEmpty()) for ((type, id) in others.take(3)) {
             found = ask(Step.VERSIONS, "stream", type, id, read = AddonParser::versions)
             if (found.isNotEmpty()) break
         }
@@ -117,6 +121,8 @@ class AddonSource(val manifest: Manifest, private val client: AddonClient, priva
     }
 
     companion object {
+        private const val MOST_CUTS = 6
+
         /** Looks up the add-on at [base]. Gives its manifest as it was sent too, which is what gets saved. */
         suspend fun fetch(base: String, client: AddonClient, log: ErrorLog): Pair<AddonSource, String> = noting(log, base, Step.ADDING, null) {
             val text = client.get(AddonLink.at(base, "manifest.json"))
