@@ -36,24 +36,31 @@ class TorrentEngine(private val dir: File, private val settings: (SettingsPack) 
     data class Progress(val people: Int, val bytesPerSecond: Long)
 
     /** One torrent, in a folder of its own. A season can be one torrent, with a file for each episode. */
-    private class Torrent(val hash: String, val handle: TorrentHandle, val info: TorrentInfo, val folder: File) {
-        fun pieces(index: Int): IntRange {
-            val from = info.files().fileOffset(index)
-            val size = info.files().fileSize(index)
-            return (from / info.pieceLength()).toInt()..((from + maxOf(size, 1) - 1) / info.pieceLength()).toInt()
+    private class Torrent(val hash: String, val handle: TorrentHandle, val folder: File, info: TorrentInfo) {
+        // Copied out, because libtorrent's own list goes when the torrent does, and reading it then ends the app.
+        val pieceLength = info.pieceLength()
+        val pieceCount = info.numPieces()
+        val files: List<TorrentFiles.Entry>
+        val offsets: List<Long>
+
+        init {
+            val all = info.files()
+            files = (0 until all.numFiles()).map { TorrentFiles.Entry(it, all.filePath(it), all.fileSize(it)) }
+            offsets = files.map { all.fileOffset(it.index) }
         }
+
+        fun pieces(index: Int) = (offsets[index] / pieceLength).toInt()..((offsets[index] + maxOf(files[index].size, 1) - 1) / pieceLength).toInt()
     }
 
     private class Open(val torrent: Torrent, val index: Int) {
         val handle get() = torrent.handle
-        val info get() = torrent.info
-        val file = File(torrent.folder, info.files().filePath(index))
+        val file = File(torrent.folder, torrent.files[index].path)
         @Volatile var closed = false
         /** Which request the player made last. Only that one decides what to fetch first. */
         @Volatile var latest = 0
-        val size = info.files().fileSize(index)
-        val offset = info.files().fileOffset(index)
-        fun piece(at: Long) = ((offset + at) / info.pieceLength()).toInt()
+        val size = torrent.files[index].size
+        val offset = torrent.offsets[index]
+        fun piece(at: Long) = ((offset + at) / torrent.pieceLength).toInt()
     }
 
     private val turn = Mutex()
@@ -123,7 +130,7 @@ class TorrentEngine(private val dir: File, private val settings: (SettingsPack) 
     /** About the first half minute of an episode. */
     private fun startBytes(size: Long) = (size / 80).coerceIn(MIN_START, MAX_START).coerceAtMost(size - 1)
 
-    private fun hash(magnet: String) = runCatching { AddTorrentParams.parseMagnetUri(magnet).infoHashes.best.toHex() }.getOrNull()
+    private fun hash(magnet: String) = runCatching { AddTorrentParams.parseMagnetUri(magnet).let { p -> p.infoHashes.best.toHex().also { _ -> check(p.swig() != null) } } }.getOrNull()
         ?: throw SourceException("This torrent's link is broken. Try another stream.", Fault.BAD_LINK)
 
     /** Adds [magnet] and waits until someone has told what's in it. */
@@ -136,7 +143,7 @@ class TorrentEngine(private val dir: File, private val settings: (SettingsPack) 
         try {
             repeat((FIND_MS / STEP_MS).toInt()) {
                 val found = handle ?: session.find(Sha1Hash.parseHex(hash))?.takeIf { it.isValid }?.also { handle = it; finding = it }
-                if (found?.status()?.hasMetadata() == true) return Torrent(hash, found, found.torrentFile(), folder)
+                if (found?.status()?.hasMetadata() == true) return Torrent(hash, found, folder, found.torrentFile())
                 delay(STEP_MS)
             }
             throw SourceException("Nobody is sharing this torrent right now. Try another stream.", Fault.NO_PEOPLE)
@@ -148,12 +155,10 @@ class TorrentEngine(private val dir: File, private val settings: (SettingsPack) 
     }
 
     private fun choose(torrent: Torrent, index: Int?, name: String?): Int {
-        val files = torrent.info.files()
-        val list = (0 until files.numFiles()).map { TorrentFiles.Entry(it, files.filePath(it), files.fileSize(it)) }
-        val at = TorrentFiles.choose(list, index, name)
+        val at = TorrentFiles.choose(torrent.files, index, name)
         val problem = when {
             at == null -> SourceException("This torrent has no video in it. Try another stream.", Fault.NOTHING_PLAYABLE)
-            files.fileSize(at) > dir.usableSpace - SPARE_BYTES -> SourceException("There isn't enough free space on your phone for this one. Try a smaller stream.", Fault.NO_SPACE)
+            torrent.files[at].size > dir.usableSpace - SPARE_BYTES -> SourceException("There isn't enough free space on your phone for this one. Try a smaller stream.", Fault.NO_SPACE)
             else -> return at
         }
         if (torrent !== open?.torrent && torrent !== ready?.torrent) remove(torrent)
@@ -161,7 +166,7 @@ class TorrentEngine(private val dir: File, private val settings: (SettingsPack) 
     }
 
     private fun fetchOnly(torrent: Torrent, pieces: IntRange, also: Int = pieces.last) =
-        torrent.handle.prioritizePieces(Array(torrent.info.numPieces()) { if (it in pieces || it == also) Priority.DEFAULT else Priority.IGNORE })
+        torrent.handle.prioritizePieces(Array(torrent.pieceCount) { if (it in pieces || it == also) Priority.DEFAULT else Priority.IGNORE })
 
     /** Stops downloading and uploading, and deletes what was downloaded. */
     suspend fun stop() = withContext(Dispatchers.IO) { turn.withLock { close(null) } }
@@ -194,6 +199,9 @@ class TorrentEngine(private val dir: File, private val settings: (SettingsPack) 
         pack.setBoolean(settings_pack.bool_types.enable_natpmp.swigValue(), false)
         // Asks each person for a second's worth at a time instead of three, so a jump isn't stuck behind what was asked before.
         pack.setInteger(settings_pack.int_types.request_queue_time.swigValue(), 1)
+        // Having the start of what's next looks like being finished. It would hang up on everyone, and
+        // not call them back for a minute, just when the rest is wanted.
+        pack.setBoolean(settings_pack.bool_types.close_redundant_connections.swigValue(), false)
         pack.connectionsLimit(120)
         pack.uploadRateLimit(UPLOAD_LIMIT)
         settings(pack)
@@ -241,7 +249,7 @@ class TorrentEngine(private val dir: File, private val settings: (SettingsPack) 
         val out = socket.getOutputStream()
         val request = synchronized(video) { ++video.latest }
         video.handle.clearPieceDeadlines()
-        val pieceSize = video.info.pieceLength().toLong()
+        val pieceSize = video.torrent.pieceLength.toLong()
         val last = video.piece(video.size - 1)
         val ahead = (AHEAD_BYTES / pieceSize).toInt().coerceIn(4, 64)
         var asked = video.piece(range.first) - 1
