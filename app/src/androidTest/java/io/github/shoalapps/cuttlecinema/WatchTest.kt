@@ -77,6 +77,13 @@ class WatchTest {
     /** What the app sent to be kept, in order. */
     private val sent = java.util.concurrent.CopyOnWriteArrayList<Pair<String, String>>()
 
+    /** White on nothing, as logos are. */
+    private val logo by lazy {
+        val b = Bitmap.createBitmap(400, 130, Bitmap.Config.ARGB_8888)
+        val paint = android.graphics.Paint().apply { color = android.graphics.Color.WHITE; textSize = 60f; isAntiAlias = true; isFakeBoldText = true }
+        android.graphics.Canvas(b).drawText("HARBOUR", 8f, 90f, paint)
+        java.io.ByteArrayOutputStream().also { b.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+    }
     private val asked = java.util.concurrent.CopyOnWriteArrayList<String>()
 
     @Before fun start() {
@@ -91,7 +98,7 @@ class WatchTest {
             "/alpha/stream/series/tt0000010%3A1%3A2.json" to """{"streams":[{"name":"Part 2","url":"${server.url("/episode2.mkv")}"}]}""",
             "/alpha/stream/series/tt0000010%3A1%3A3.json" to """{"streams":[{"name":"Part 3","url":"${server.url("/episode3.mkv")}"}]}""",
             "/alpha/meta/movie/tt1.json" to """{"meta":{"id":"tt1","type":"movie","name":"The Long Tide","releaseInfo":"1968","runtime":"97 min","imdbRating":"7.9","description":"A lighthouse keeper counts the ships that never arrive.","genres":["Drama","Mystery"],"cast":["Ann Other"],"director":["A. N. Example"]}}""",
-            "/alpha/meta/series/tt0000009.json" to """{"meta":{"id":"tt0000009","type":"series","name":"Harbour Lights","description":"Night shifts on the quay.","videos":[{"id":"tt0000009:1:1","season":1,"episode":1,"title":"Moorings"},{"id":"tt0000009:1:2","season":1,"episode":2,"title":"Slack Tide"}]}}""",
+            "/alpha/meta/series/tt0000009.json" to """{"meta":{"id":"tt0000009","type":"series","name":"Harbour Lights","logo":"${server.url("/logo.png")}","description":"Night shifts on the quay.","videos":[{"id":"tt0000009:1:1","season":1,"episode":1,"title":"Moorings"},{"id":"tt0000009:1:2","season":1,"episode":2,"title":"Slack Tide"}]}}""",
             "/alpha/stream/movie/tt1.json" to """{"streams":[{"name":"360p","description":"HEVC 10-bit, Dolby Digital Plus 5.1","url":"${server.url("/film.mkv")}"},{"name":"Torrent","infoHash":"00"}]}""",
             "/alpha/stream/series/tt0000009%3A1%3A2.json" to """{"streams":[{"name":"Episode two","url":"${server.url("/film.mkv?two")}"}]}""",
             "/alpha/stream/series/tt0000009%3A1%3A1.json" to """{"streams":[{"name":"Episode one","url":"${server.url("/film.mkv")}"}]}""",
@@ -122,6 +129,7 @@ class WatchTest {
                 asked += path
                 if (request.method == "POST") sent += path to request.body.clone().readUtf8()
                 return when {
+                    path == "/logo.png" -> MockResponse().setHeader("Content-Type", "image/png").setBody(Buffer().write(logo))
                     path.startsWith("/film.mkv") -> video(request)
                     path.startsWith("/episode") -> video(request, instrumentation.context.assets.open(path.drop(1)).readBytes())
                     silent -> MockResponse().setResponseCode(503)
@@ -437,6 +445,49 @@ class WatchTest {
         shot("17-next-episode")
         compose.onNodeWithTag("skip").performClick()
         compose.waitUntil(30_000) { player.episode?.number == 2 && player.playing?.name == "Episode two" && player.firstFrame }
+    }
+
+    @Test fun theLogoAndEpisodeShowAndTheSmallWindowPlaysOn() {
+        addBoth()
+        compose.onNodeWithTag("shelves").performScrollToNode(hasText("New shows"))
+        waitFor("Harbour Lights")
+        compose.onNodeWithText("Harbour Lights").performClick()
+        waitFor("Episode one")
+        instrumentation.runOnMainSync { player.playFirst() }
+        compose.waitUntil(30_000) { player.firstFrame && player.isPlaying }
+        // Kept up by pausing, and after a while it says what it's about.
+        instrumentation.runOnMainSync { player.fullscreen = true; player.togglePlay() }
+        compose.waitUntilAtLeastOneExists(hasTestTag("logo"), 10_000)
+        waitFor("S1 E1 · Moorings")
+        compose.waitUntilAtLeastOneExists(hasTestTag("about"), 10_000)
+        shot("20-logo-paused")
+        instrumentation.runOnMainSync { player.togglePlay(); player.fullscreen = false }
+        waitForPicture("before the small window")
+
+        val starts = player.player.pictureStarts
+        fun small() = compose.activity.isInPictureInPictureMode
+        fun wait(what: String, until: () -> Boolean) = assertTrue(
+            "$what: small ${small()} playing ${player.isPlaying} at ${player.positionMs} error ${player.error}, " + player.player.describePicture(),
+            runCatching { compose.waitUntil(20_000, until) }.isSuccess,
+        )
+        // Long enough for Android to have been told.
+        Thread.sleep(500)
+        shell("input keyevent KEYCODE_HOME")
+        wait("no small window") { small() }
+        val from = player.positionMs
+        wait("it stopped in the small window") { player.isPlaying && player.positionMs >= from + 2_000 }
+        shot("21-small-window")
+        val app = instrumentation.targetContext
+        app.sendBroadcast(SmallWindow.intent(app, SmallWindow.TOGGLE))
+        wait("the small window's button didn't pause it") { !player.isPlaying }
+        app.sendBroadcast(SmallWindow.intent(app, SmallWindow.TOGGLE))
+        wait("the small window's button didn't start it") { player.isPlaying }
+        shell("am start -n ${app.packageName}/${MainActivity::class.java.name}")
+        wait("it didn't come back") { !small() && compose.onAllNodesWithTag("playerVideo").fetchSemanticsNodes().isNotEmpty() }
+        waitForPicture("after the small window")
+        assertTrue("paused by coming back", player.isPlaying)
+        assertEquals("the picture was started again", starts, player.player.pictureStarts)
+        instrumentation.runOnMainSync { player.close() }
     }
 
     @Test fun holdingAnEpisodeGivesItsOptions() {

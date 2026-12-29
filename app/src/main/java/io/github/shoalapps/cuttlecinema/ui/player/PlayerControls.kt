@@ -3,16 +3,22 @@
 package io.github.shoalapps.cuttlecinema.ui.player
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -21,6 +27,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -34,12 +41,11 @@ import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -49,10 +55,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -61,6 +72,7 @@ import io.github.shoalapps.common.player.PlayPauseButton
 import io.github.shoalapps.common.player.VideoControls
 import io.github.shoalapps.common.player.VideoHandle
 import io.github.shoalapps.common.player.cast.CastButton
+import io.github.shoalapps.common.ui.AppLanguage
 import io.github.shoalapps.common.ui.LocalisedIcon as Icon
 import io.github.shoalapps.common.ui.LocalisedText as Text
 import io.github.shoalapps.cuttlecinema.AppGraph
@@ -72,6 +84,7 @@ import io.github.shoalapps.cuttlecinema.player.Tracks
 import io.github.shoalapps.cuttlecinema.player.formatDuration
 import io.github.shoalapps.cuttlecinema.player.formatSpeed
 import io.github.shoalapps.cuttlecinema.player.snapSpeed
+import io.github.shoalapps.cuttlecinema.ui.components.pressScale
 import kotlin.math.abs
 
 @Composable
@@ -97,6 +110,7 @@ fun PlayerControls(
                 Icon(Icons.Rounded.KeyboardArrowDown, "Minimise", tint = Color.White)
             }
             if (vm.canPlay) Box(Modifier.align(Alignment.Center)) { PlayPauseButton(false, vm.playWhenFound, onClick = vm::playFirst) }
+            NowShowing(vm, true, bottom = if (vm.resume != null) 40.dp else 14.dp)
             vm.resume?.let { w ->
                 Text(
                     "Carry on from ${formatDuration(w.positionMs / 1000)}",
@@ -120,6 +134,7 @@ fun PlayerControls(
         onLeave = onCollapse,
         modifier = modifier,
         onFullscreen = { if (fullscreen) onCollapse() else vm.fullscreen = true },
+        note = if (fullscreen) endsAt(vm) else null,
         tapSeconds = settings.doubleTapSeconds,
         levels = settings.swipeGestures,
         stay = options != null || casting || vm.onTv,
@@ -138,27 +153,67 @@ fun PlayerControls(
             }
         },
         // On its own while the controls are away. With them, it's in their bottom row.
-        over = { visible -> if (!visible) SkipButton(vm, Modifier.align(Alignment.BottomEnd).padding(if (fullscreen) 24.dp else 12.dp)) },
+        over = { visible ->
+            NowShowing(vm, visible)
+            if (!visible) SkipButton(vm, Modifier.align(Alignment.BottomEnd).padding(if (fullscreen) 24.dp else 12.dp))
+        },
     )
 
     options?.let { page -> PlayerOptionsSheet(vm, page) { options = null } }
 }
 
+/** It slides in, and fills up as what it skips goes by. */
 @Composable
 private fun SkipButton(vm: PlayerModel, modifier: Modifier = Modifier) {
     // Right after an intro was skipped by itself, the way back to it.
     val back = vm.skipped
-    val skip = back ?: vm.skip ?: return
-    Button(
-        onClick = { if (back != null) vm.unskip() else vm.skip(skip) },
-        colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black),
-        contentPadding = PaddingValues(start = 12.dp, end = 16.dp),
-        modifier = modifier.height(40.dp).testTag(if (back != null) "unskip" else "skip"),
+    val skip = back ?: vm.skip
+    // Kept while it leaves.
+    var last by remember { mutableStateOf(skip to (back != null)) }
+    if (skip != null) last = skip to (back != null)
+    AnimatedVisibility(
+        skip != null, modifier,
+        enter = fadeIn() + slideInHorizontally(MaterialTheme.motionScheme.defaultSpatialSpec()) { it / 2 } + scaleIn(MaterialTheme.motionScheme.defaultSpatialSpec(), initialScale = 0.8f),
+        exit = fadeOut(tween(150)) + scaleOut(tween(150), targetScale = 0.9f),
     ) {
-        Icon(if (back != null) Icons.Rounded.Replay else Icons.Rounded.SkipNext, null, modifier = Modifier.size(20.dp))
-        Spacer(Modifier.width(6.dp))
-        Text(if (back != null) skip.kind.back else if (vm.leadsOn(skip)) "Next episode" else skip.kind.label, maxLines = 1)
+        val (shown, undoes) = last
+        if (shown == null) return@AnimatedVisibility
+        val end = shown.endMs ?: vm.durationMs
+        val gone by animateFloatAsState(
+            if (undoes || end <= shown.startMs) 0f else ((vm.positionMs - shown.startMs).toFloat() / (end - shown.startMs)).coerceIn(0f, 1f),
+            tween(1_000, easing = LinearEasing), label = "gone",
+        )
+        val press = remember { MutableInteractionSource() }
+        val fill = MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
+        Surface(
+            onClick = { if (undoes) vm.unskip() else vm.skip(shown) },
+            enabled = skip != null,
+            interactionSource = press,
+            shape = CircleShape,
+            color = Color.White,
+            contentColor = Color.Black,
+            modifier = Modifier.height(40.dp).pressScale(press, 0.92f).semantics { role = Role.Button }.testTag(if (undoes) "unskip" else "skip"),
+        ) {
+            Row(
+                Modifier.drawBehind { drawRect(fill, size = Size(size.width * gone, size.height)) }.padding(start = 12.dp, end = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(if (undoes) Icons.Rounded.Replay else Icons.Rounded.SkipNext, null, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(if (undoes) shown.kind.back else if (vm.leadsOn(shown)) "Next episode" else shown.kind.label, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+            }
+        }
     }
+}
+
+/** "Ends at 21:40", at the speed it's going. */
+@Composable
+private fun endsAt(vm: PlayerModel): String? {
+    val left = vm.durationMs - vm.positionMs
+    if (vm.durationMs <= 0 || left <= 0) return null
+    val minute = (System.currentTimeMillis() + (left / vm.speed.coerceAtLeast(0.1f)).toLong()) / 60_000
+    val format = android.text.format.DateFormat.getTimeFormat(LocalContext.current)
+    return AppLanguage.text("Ends at") + " " + remember(minute) { format.format(java.util.Date(minute * 60_000)) }
 }
 
 /** What's open as the shared controls see it, on this phone or on a TV. */

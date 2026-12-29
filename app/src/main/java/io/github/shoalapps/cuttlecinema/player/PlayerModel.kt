@@ -128,6 +128,8 @@ class PlayerModel(
     val heldFrame get() = engine?.held
     val firstFrame get() = onTv || shown?.firstFrame == true
     val aspect get() = shown?.aspect ?: 0f
+    /** Where the picture is on the screen: left, top, right and bottom. */
+    var pictureArea by mutableStateOf<List<Float>?>(null)
     fun fill(amount: Float) { engine?.fill(amount) }
     val speed get() = engine?.speed ?: 1f
     val tracks get() = shown?.tracks.orEmpty()
@@ -867,7 +869,12 @@ class PlayerModel(
         }
     }
 
-    fun pause() { if (started) { if (onTv) Casting.remote.pause() else player.pause(); savePosition() } }
+    fun pause() {
+        // Still on its way: it mustn't start by itself after you've left.
+        playWhenFound = false
+        if (findingTorrent || starting) return stopPlayback()
+        if (started) { if (onTv) Casting.remote.pause() else player.pause(); savePosition() }
+    }
     fun seekTo(ms: Long) { goTo(ms); savePosition() }
     fun seekBy(ms: Long) { goTo(positionMs + ms, exact = true) }
     private fun goTo(ms: Long, exact: Boolean = false) {

@@ -175,6 +175,7 @@ object AddonParser {
             linkedImdb = linkedImdb(o),
             poster = web(o.text("poster")),
             background = web(o.text("background")),
+            logo = web(o.text("logo")),
             description = o.text("description"),
             releaseInfo = o.text("releaseInfo") ?: o.text("year") ?: o.text("released")?.take(4),
             runtime = o.text("runtime"),
