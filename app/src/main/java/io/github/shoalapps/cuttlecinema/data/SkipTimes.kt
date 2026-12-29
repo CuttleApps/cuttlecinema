@@ -8,7 +8,9 @@ import kotlinx.serialization.json.doubleOrNull
 
 /** A part that people often jump over. [endMs] is null when it lasts until the end. */
 data class Skip(val kind: Kind, val startMs: Long, val endMs: Long?) {
-    enum class Kind(val label: String) { RECAP("Skip recap"), INTRO("Skip intro"), CREDITS("Skip credits") }
+    enum class Kind(val label: String, /** Undoes it. */ val back: String) {
+        RECAP("Skip recap", "Watch recap"), INTRO("Skip intro", "Watch intro"), CREDITS("Skip credits", "Watch credits")
+    }
 
     /** It runs to the end of the video, give or take a few seconds. */
     fun toEnd(durationMs: Long) = endMs == null || (durationMs > 0 && endMs >= durationMs - 10_000)
@@ -30,6 +32,8 @@ class SkipTimes(private val client: AddonClient, private val log: ErrorLog) {
     /** What to ask, or null when it's something IntroDB can't look up. */
     fun question(title: Title, episode: Episode?): String? {
         val id = title.imdb?.takeIf { it.matches(IMDB) } ?: return null
+        // Cut again by its fans, so the times of the show it was made from would be wrong.
+        if (RECUT.containsMatchIn(title.name)) return null
         if (episode == null) return if (title.type == "movie") "imdb_id=$id&is_movie=true" else null
         val season = episode.season?.takeIf { it > 0 } ?: return null
         val number = episode.number?.takeIf { it > 0 } ?: return null
@@ -49,6 +53,7 @@ class SkipTimes(private val client: AddonClient, private val log: ErrorLog) {
 
     companion object {
         private val IMDB = Regex("tt\\d{7,8}")
+        private val RECUT = Regex("\\bpace\\b|\\bfan[ -]?(edit|cut)|\\bre-?cut\\b|\\babridged\\b", RegexOption.IGNORE_CASE)
 
         fun parse(text: String): List<Skip> {
             val root = runCatching { Json.parseToJsonElement(text) as JsonObject }.getOrNull()

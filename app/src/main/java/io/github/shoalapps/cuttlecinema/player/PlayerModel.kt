@@ -27,6 +27,12 @@ import io.github.shoalapps.cuttlecinema.data.TitlePage
 import io.github.shoalapps.cuttlecinema.data.TrackPick
 import io.github.shoalapps.cuttlecinema.data.Version
 import io.github.shoalapps.cuttlecinema.data.Watching
+import io.github.shoalapps.cuttlecinema.skip.EpisodeId
+import io.github.shoalapps.cuttlecinema.skip.NowPlaying
+import io.github.shoalapps.cuttlecinema.skip.Part
+import io.github.shoalapps.cuttlecinema.skip.SkipFinder
+import io.github.shoalapps.cuttlecinema.skip.SoundRecords
+import io.github.shoalapps.cuttlecinema.skip.SoundSource
 import io.github.shoalapps.cuttlecinema.torrent.TorrentEngine
 import io.github.shoalapps.cuttlecinema.data.WatchList
 import io.github.shoalapps.cuttlecinema.data.WatchSync
@@ -43,7 +49,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** What's open in the player sheet: the title, its episodes and versions, and the playback itself. */
-class PlayerModel(context: Context, private val scope: CoroutineScope, private val store: Store, private val log: ErrorLog, private val skipTimes: SkipTimes, private val sync: WatchSync, private val kept: Kept, startTorrents: () -> TorrentEngine) : MpvEngine.Events {
+class PlayerModel(context: Context, private val scope: CoroutineScope, private val store: Store, private val log: ErrorLog, private val skipTimes: SkipTimes, sounds: SoundRecords, private val sync: WatchSync, private val kept: Kept, startTorrents: () -> TorrentEngine) : MpvEngine.Events {
     // ---------------- The sheet, as in CuttleTube ----------------
     /** 0 is the mini player, 1 is the open page. */
     val expand = Animatable(0f)
@@ -309,11 +315,16 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
     }
 
     // ---------------- Intros, recaps and credits ----------------
-    private var skips by mutableStateOf<List<Skip>>(emptyList())
+    private var parts by mutableStateOf<List<Part>>(emptyList())
     private var skipQuestion: String? = null
-    private var skipJob: Job? = null
+    private var timesJob: Job? = null
+    private var autoSkipper: Job? = null
+    private val finder = SkipFinder(scope, sounds, PhoneSoundReader(context)) { parts = it }
     /** What can be skipped right now. */
-    val skip: Skip? get() = if (firstFrame && !opening && store.settings.value.skipButtons) skips.firstOrNull { it.covers(positionMs) } else null
+    val skip: Skip? get() = part?.skip
+    private val part: Part? get() = if (firstFrame && !opening && store.settings.value.skipButtons) parts.firstOrNull { it.skip.covers(positionMs) } else null
+    /** What was just skipped by itself, for as long as there's a way back to it. */
+    var skipped by mutableStateOf<Skip?>(null); private set
     /** Skipping this leads to the next episode rather than to more of this one. */
     fun leadsOn(skip: Skip) = skip.kind == Skip.Kind.CREDITS && nextEpisode != null && skip.toEnd(durationMs)
 
@@ -324,23 +335,76 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
         val question = skipTimes.question(title, episode) ?: return
         if (question == skipQuestion) return
         skipQuestion = question
-        skipJob?.cancel()
-        skipJob = scope.launch {
-            skips = skipTimes.find(question, title.type)
+        timesJob?.cancel()
+        finder.times(null)
+        timesJob = scope.launch { finder.times(skipTimes.find(question, title.type)) }
+    }
+
+    private val now = object : NowPlaying {
+        override val ready get() = shown?.underWay == true
+        override val moving get() = isPlaying && firstFrame && !buffering
+        override val positionMs get() = this@PlayerModel.positionMs
+        override val durationMs get() = this@PlayerModel.durationMs
+        override val chapters get() = shown?.chapters.orEmpty()
+        override val spare get() = !buffering && (bufferedMs - positionMs > SPARE_MS || bufferedMs > durationMs - 5_000)
+        override val sound: SoundSource? get() {
+            val (url, headers) = shown?.source ?: return null
+            val torrent = playing?.torrent == true
+            // A torrent is on the phone already. Anything else would be downloaded twice.
+            if (!store.settings.value.listenForIntros || (!torrent && network.isActiveNetworkMetered)) return null
+            return SoundSource(if (torrent) url + TorrentEngine.QUIET else url, headers, tracks.firstOrNull { it.kind == Track.Kind.AUDIO && it.selected && !it.external }?.id)
+        }
+    }
+
+    /** Called when something starts to play: finds what can be skipped in it, and skips what should be. */
+    private fun watchSkips() {
+        val title = title ?: return
+        autoSkipper?.cancel()
+        skipped = null
+        if (!store.settings.value.skipButtons) return finder.stop()
+        // Every cut of a show goes by the show's number here, as they share their openings.
+        val names = listOfNotNull(title.imdb ?: title.linkedImdb) + title.refs.map { "${it.source}|${it.id}" }
+        val id = episode?.takeIf { episodes.size > 1 }?.let { EpisodeId(names, "${title.refs.first().id}|${it.key}", it.season ?: 0) }
+        finder.start(id, now)
+        autoSkipper = scope.launch {
             // Each one once, so going back to an intro plays it.
-            val done = mutableSetOf<Skip>()
-            while (isActive && skips.any { it.kind != Skip.Kind.CREDITS }) {
-                delay(500)
-                val now = skip ?: continue
-                if (store.settings.value.autoSkip && isPlaying && now.kind != Skip.Kind.CREDITS && done.add(now)) skip(now)
+            val done = mutableSetOf<Skip.Kind>()
+            while (isActive) {
+                delay(300)
+                val part = part ?: continue
+                val settings = store.settings.value
+                val way = when (part.skip.kind) {
+                    Skip.Kind.RECAP -> if (settings.introsNow == 2) 2 else 0
+                    Skip.Kind.INTRO -> settings.introsNow
+                    Skip.Kind.CREDITS -> settings.credits
+                }
+                if (!isPlaying || way == 0 || (way == 1 && part.seen != true)) continue
+                // Going on to the next episode is a choice of its own, and after the last one there's nothing to go on to.
+                if (part.skip.kind == Skip.Kind.CREDITS && part.skip.toEnd(durationMs) && !(leadsOn(part.skip) && settings.autoplayNext)) continue
+                if (!done.add(part.skip.kind)) continue
+                val onward = leadsOn(part.skip)
+                skip(part.skip)
+                if (onward) return@launch
+                skipped = part.skip
+                delay(BACK_MS)
+                skipped = null
             }
         }
     }
 
+    /** Back to what was skipped by itself. */
+    fun unskip() {
+        val back = skipped ?: return
+        skipped = null
+        player.seekTo(back.startMs, exact = true)
+    }
+
     private fun clearSkips() {
-        skipJob?.cancel()
+        autoSkipper?.cancel()
+        timesJob?.cancel()
         skipQuestion = null
-        skips = emptyList()
+        skipped = null
+        finder.stop()
     }
 
     fun skip(what: Skip) {
@@ -568,6 +632,8 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
             next.own != null -> playOwn(next, at)
             else -> player.play(next.url, next.headers, at, wishes())
         }
+        // Only now, or it would still see the last one.
+        watchSkips()
         subtitleJob?.cancel()
         soundPicked = false
         subtitlesPicked = false
@@ -773,6 +839,12 @@ private const val KEEP_READY_SECONDS = 180
 
 /** Long enough to tell looking from passing by. */
 private const val EARLY_MS = 1_000L
+
+/** How much has to be saved ahead before anything else may use the connection. */
+private const val SPARE_MS = 15_000L
+
+/** How long there's a way back to what was skipped. */
+private const val BACK_MS = 8_000L
 
 /** How long before the end the next episode is looked for. */
 private const val READY_MS = 5 * 60_000L

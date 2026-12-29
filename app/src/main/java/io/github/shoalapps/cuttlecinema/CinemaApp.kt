@@ -16,6 +16,7 @@ import io.github.shoalapps.cuttlecinema.data.SkipTimes
 import io.github.shoalapps.cuttlecinema.data.Store
 import io.github.shoalapps.cuttlecinema.data.WatchSync
 import io.github.shoalapps.cuttlecinema.player.PlayerModel
+import io.github.shoalapps.cuttlecinema.skip.SoundRecords
 import io.github.shoalapps.cuttlecinema.torrent.TorrentEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -30,7 +31,10 @@ class CinemaApp : Application(), SingletonImageLoader.Factory {
         super.onCreate()
         AppGraph.app = this
         // Left behind if the app was closed by force during a torrent.
-        AppGraph.scope.launch(Dispatchers.IO) { File(cacheDir, "torrents").deleteRecursively() }
+        AppGraph.scope.launch(Dispatchers.IO) {
+            File(cacheDir, "torrents").deleteRecursively()
+            cacheDir.listFiles { f -> f.name.startsWith("sound-") }?.forEach { it.delete() }
+        }
         // Noted for the error log, then left to Android as before.
         val before = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
@@ -60,6 +64,7 @@ object AppGraph {
     val sync by lazy { WatchSync(scope, store, nuvio) }
     val catalogues by lazy { Catalogues(scope, store, kept) }
     val kept by lazy { Kept(File(app.cacheDir, "kept")) }
+    val sounds by lazy { SoundRecords(File(app.noBackupFilesDir, "sounds")) }
     /** Outlives the activity, so playback carries on in the background. */
-    val player by lazy { PlayerModel(app, scope, store, log, skipTimes, sync, kept) { TorrentEngine(File(app.cacheDir, "torrents"), File(app.cacheDir, "torrents-known")) } }
+    val player by lazy { PlayerModel(app, scope, store, log, skipTimes, sounds, sync, kept) { TorrentEngine(File(app.cacheDir, "torrents"), File(app.cacheDir, "torrents-known")) } }
 }

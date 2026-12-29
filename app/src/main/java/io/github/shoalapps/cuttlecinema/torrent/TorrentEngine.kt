@@ -290,13 +290,14 @@ class TorrentEngine(private val dir: File, memory: File, private val settings: (
         val status = if (asked == null) "200 OK" else "206 Partial Content\r\nContent-Range: bytes ${range.first}-${range.last}/${video.size}"
         out.write("HTTP/1.1 $status\r\nContent-Type: application/octet-stream\r\nAccept-Ranges: bytes\r\nContent-Length: ${range.last - range.first + 1}\r\nConnection: close\r\n\r\n".toByteArray())
         if (first[0] == "HEAD") return
-        send(video, range, socket)
+        send(video, range, socket, quiet = first[1].endsWith(QUIET))
     }
 
-    private fun send(video: Open, range: LongRange, socket: Socket) {
+    /** [quiet] takes what's there as it comes, without a say in what to fetch first. */
+    private fun send(video: Open, range: LongRange, socket: Socket, quiet: Boolean) {
         val out = socket.getOutputStream()
-        val request = synchronized(video) { ++video.latest }
-        video.handle.clearPieceDeadlines()
+        val request = if (quiet) -1 else synchronized(video) { ++video.latest }
+        if (!quiet) video.handle.clearPieceDeadlines()
         val pieceSize = video.torrent.pieceLength.toLong()
         val last = video.piece(video.size - 1)
         val ahead = (AHEAD_BYTES / pieceSize).toInt().coerceIn(4, 64)
@@ -328,13 +329,15 @@ class TorrentEngine(private val dir: File, memory: File, private val settings: (
         } finally { file?.close() }
     }
 
-    private companion object {
-        const val FIND_MS = 60_000L
-        const val STEP_MS = 50L
-        const val AHEAD_BYTES = 32L * 1024 * 1024
-        const val MIN_START = 8L * 1024 * 1024
-        const val MAX_START = 48L * 1024 * 1024
-        const val SPARE_BYTES = 300L * 1024 * 1024
-        const val UPLOAD_LIMIT = 1024 * 1024
+    companion object {
+        /** Added to the address by a reader that isn't the player. */
+        const val QUIET = "/quiet"
+        private const val FIND_MS = 60_000L
+        private const val STEP_MS = 50L
+        private const val AHEAD_BYTES = 32L * 1024 * 1024
+        private const val MIN_START = 8L * 1024 * 1024
+        private const val MAX_START = 48L * 1024 * 1024
+        private const val SPARE_BYTES = 300L * 1024 * 1024
+        private const val UPLOAD_LIMIT = 1024 * 1024
     }
 }
