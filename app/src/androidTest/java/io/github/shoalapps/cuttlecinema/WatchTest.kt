@@ -485,7 +485,8 @@ class WatchTest {
                 assertTrue(state(), it.startMs >= 2_000)
             }
             assertTrue(state(), player.player.paused)
-            compose.waitUntilAtLeastOneExists(hasTestTag("onTv"), 5_000)
+            // The video is one button to a screen reader, so what's on it is only in the unmerged tree.
+            wait("says so") { compose.onAllNodesWithTag("onTv", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
             shot("19-on-a-tv")
 
             // The skip button works over there too.
