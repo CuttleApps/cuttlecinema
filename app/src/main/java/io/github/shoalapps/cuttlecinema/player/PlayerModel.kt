@@ -665,7 +665,8 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
     /** The languages are asked for as a file opens. This finds the very track that was picked last time, where it has several in one language. */
     private suspend fun pickLikeLastTime() {
         val last = title?.let(store::choice) ?: return
-        while (engine?.tracks.isNullOrEmpty()) delay(100)
+        // Changing the sound while a file is still starting can leave mpv waiting for ever.
+        while (engine?.underWay != true || engine?.tracks.isNullOrEmpty()) delay(50)
         val tracks = engine?.tracks.orEmpty()
         last.sound?.takeIf { !soundPicked }?.let { Tracks.like(it, tracks, Track.Kind.AUDIO) }?.takeIf { !it.selected }?.let { player.selectAudio(it.id) }
         last.subtitles?.takeIf { !subtitlesPicked && !it.fromSource }?.let { Tracks.like(it, tracks, Track.Kind.SUBTITLES) }?.let {

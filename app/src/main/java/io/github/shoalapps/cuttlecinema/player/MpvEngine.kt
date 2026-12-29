@@ -315,9 +315,13 @@ class MpvEngine(private val context: Context, private val events: Events) : MPVL
         if (view.parent === place) place.removeView(view)
     }
 
+    /** The first picture and sound are out, or would be if it weren't paused. */
+    val underWay get() = loaded && drawing
+
     /** Where the picture has got to, for a test that can't find it. */
     fun describePicture() = "first $firstFrame, drawing $drawing, starts $pictureStarts, held ${held != null}, view ${view.width}x${view.height} available ${view.isAvailable} " +
         "attached ${view.isAttachedToWindow} shown ${view.isShown} kept ${texture === view.surfaceTexture}, mpv ${mpv.getPropertyString("vo")} ${mpv.getPropertyString("android-surface-size")} ${mpv.getPropertyString("hwdec-current")}, " +
+        "loaded $loaded paused $paused, " + listOf("pause", "core-idle", "idle-active", "paused-for-cache", "seeking", "time-pos", "aid", "sid", "current-ao", "demuxer-cache-duration").joinToString { "$it=${mpv.getPropertyString(it)}" } + ", " +
         "middle " + (runCatching { view.getBitmap(9, 9)?.getPixel(4, 4)?.toUInt()?.toString(16) }.getOrNull() ?: "none")
 
     private fun hold() {
