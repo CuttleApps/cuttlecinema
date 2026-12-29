@@ -177,14 +177,14 @@ class WatchTest {
     /** In and out of full screen, and into the mini player, without the player starting its picture again or stopping to load. */
     private fun changeSizes(what: String) {
         val starts = player.player.pictureStarts
-        var waits = 0
+        val waits = mutableListOf<Long>()
         fun step(change: () -> Unit) {
             instrumentation.runOnMainSync(change)
             val from = player.positionMs
             val until = System.currentTimeMillis() + 10_000
             // Two seconds of film have to go by, watched closely.
             while (player.positionMs < from + 2_000) {
-                if (player.buffering) waits++
+                if (player.buffering) waits += player.positionMs
                 if (System.currentTimeMillis() > until) throw AssertionError("$what stopped at ${player.positionMs}")
                 Thread.sleep(50)
             }
@@ -194,7 +194,7 @@ class WatchTest {
         step { player.collapse() }
         step { player.showSheet(1f) }
         assertEquals("$what: the picture was started again", starts, player.player.pictureStarts)
-        assertEquals("$what: it stopped to load", 0, waits)
+        assertEquals("$what: it stopped to load", emptyList<Long>(), waits)
     }
 
     private fun waitFor(text: String) = compose.waitUntilAtLeastOneExists(hasText(text, substring = true), 10_000)
@@ -356,9 +356,9 @@ class WatchTest {
         android.util.Log.i("WatchTest", "Ready stream started in ${System.currentTimeMillis() - pressed} ms")
         compose.waitUntil(10_000) { player.positionMs >= film.positionMs + 1_000 }
         waitForPicture("a stream opened early")
-        // There isn't enough film left for all of these.
+        // There isn't enough film left for all of these. The place changes before the jump is made, so it waits for film after it.
         instrumentation.runOnMainSync { player.seekTo(1_000) }
-        compose.waitUntil(10_000) { player.positionMs in 1_000..10_000 && !player.buffering }
+        compose.waitUntil(10_000) { player.positionMs in 2_500..10_000 && !player.buffering }
         changeSizes("A stream opened early")
         instrumentation.runOnMainSync { player.close() }
 
