@@ -25,6 +25,7 @@ internal object SelfCheck {
     private fun check(film: File, into: File, say: (String) -> Unit) {
         say("CuttleCinema $Version on ${System.getProperty("os.name")} ${System.getProperty("os.arch")}")
         Signature.getInstance("SHA256withECDSA")
+        Libtorrent.unpack(File(into, "libtorrent"))
         say("libtorrent ${LibTorrent.version()}")
         System.setProperty("cinema.sound", "null")
         var ended = false

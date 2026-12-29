@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=CuttleCinema
+Comment=Films and shows from the sources you add
+Exec=CuttleCinema %u
+Icon=cuttlecinema
+Categories=AudioVideo;Video;Player;
+MimeType=x-scheme-handler/stremio;
+StartupWMClass=cuttlecinema
+Terminal=false

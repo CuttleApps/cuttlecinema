@@ -203,6 +203,7 @@ fun main(args: Array<String>) {
     val link = args.firstOrNull { "://" in it }
     val only = OnlyOne.start(Folders.kept, link) ?: return
     Signals.remember()
+    Libtorrent.unpack(File(Folders.kept, "libtorrent"))
     // Linux gives the window this name to group it by.
     System.setProperty("apple.awt.application.name", "CuttleCinema")
     runCatching {

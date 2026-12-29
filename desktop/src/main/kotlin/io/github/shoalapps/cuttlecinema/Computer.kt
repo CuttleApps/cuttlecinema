@@ -115,3 +115,25 @@ object Signals {
 
     fun restore() = javas.forEachIndexed { i, java -> c.sigaction(faults[i], java, null) }
 }
+
+/** libtorrent comes inside the app's own files, where the computer can't load it from. */
+object Libtorrent {
+    fun unpack(into: File) {
+        if (System.getProperty("libtorrent4j.jni.path") != null) return
+        val type = if (System.getProperty("os.arch").lowercase() in setOf("aarch64", "arm64")) "arm64" else "x86_64"
+        val found = listOf("so", "dll", "dylib").firstNotNullOfOrNull { Libtorrent::class.java.getResource("/lib/$type/libtorrent4j.$it") } ?: return
+        runCatching {
+            val size = found.openConnection().contentLengthLong
+            // Named after its size, so another version doesn't fight over a file that's in use.
+            val file = File(into, "$size-${found.path.substringAfterLast('/')}")
+            if (file.length() != size) {
+                into.mkdirs()
+                into.listFiles()?.forEach { it.delete() }
+                val part = File.createTempFile("part", null, into)
+                found.openStream().use { from -> part.outputStream().use(from::copyTo) }
+                java.nio.file.Files.move(part.toPath(), file.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            }
+            System.setProperty("libtorrent4j.jni.path", file.absolutePath)
+        }
+    }
+}

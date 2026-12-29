@@ -1,17 +1,137 @@
-name: Probe
+name: Build for computers
+
 on:
   pull_request:
+    paths: &paths
+      - 'desktop/**'
+      # The phone app's code that this is built from
+      - 'app/src/main/java/**/data/**'
+      - 'app/src/main/java/**/skip/**'
+      - 'app/src/main/java/**/torrent/**'
+      - 'app/src/main/java/**/player/**'
+      - 'build.gradle.kts'
+      - 'settings.gradle.kts'
+      - 'gradle/**'
+      - '.github/workflows/desktop.yml'
+  push:
+    branches: [main]
+    paths: *paths
+  workflow_dispatch:
+
 permissions:
   contents: read
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  probe:
-    runs-on: ubuntu-latest
-    env:
-      GH_TOKEN: ${{ github.token }}
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Not the newest Ubuntu: what's built on one doesn't run on anything older.
+          - { os: ubuntu-24.04, task: 'packageDeb createDistributable', java: temurin, mpv: linux, into: linux-x64 }
+          - { os: windows-latest, task: 'packageMsi createDistributable', java: temurin, mpv: windows, into: windows-x64 }
+          # The Mac runners have no Temurin 21 of their own.
+          - { os: macos-latest, task: 'packageDmg createDistributable', java: zulu, mpv: mac, into: macos-arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
     steps:
-      - run: |
-          for r in shinchiro/mpv-winbuild-cmake zhongfly/mpv-winbuild media-kit/libmpv-darwin-build AppImage/appimagetool AppImage/type2-runtime; do
-            echo "== $r"
-            gh api "repos/$r/releases?per_page=4" --jq '.[] | .tag_name as $t | .assets[] | [$t, .name, .size, .digest] | @tsv' | grep -v -E 'debug|i686|aarch64' | head -30
-            echo "oldest page"; gh api "repos/$r/releases?per_page=100" --jq '.[-1].tag_name'
-          done
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: ${{ matrix.java }}
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Install what Linux needs
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends libmpv2 patchelf xvfb
+      - name: Get mpv
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: desktop/packaging/mpv-${{ matrix.mpv }}.sh desktop/bundled/${{ matrix.into }}/mpv
+      - name: Build and run the unit tests
+        run: |
+          tasks=":desktop:test"
+          for t in ${{ matrix.task }}; do tasks="$tasks :desktop:$t"; done
+          ./gradlew $tasks --stacktrace
+
+      # Without the computer's own mpv, which would hide a missing file.
+      - name: Play a film with the finished app
+        run: |
+          film="$PWD/app/src/androidTest/assets/film.mkv"
+          cd desktop/build/compose/binaries/main/app
+          case "$RUNNER_OS" in
+            Linux) sudo apt-get purge -yq libmpv2 >/dev/null; sudo apt-get autoremove -yq >/dev/null
+                   xvfb-run -a CuttleCinema/bin/CuttleCinema --check "$film" "$GITHUB_WORKSPACE/check" || true ;;
+            macOS) CuttleCinema.app/Contents/MacOS/CuttleCinema --check "$film" "$GITHUB_WORKSPACE/check" || true ;;
+            Windows) powershell -Command "Start-Process -Wait -FilePath CuttleCinema/CuttleCinema.exe -ArgumentList '--check','$(cygpath -w "$film")','$(cygpath -w "$GITHUB_WORKSPACE/check")'" ;;
+          esac
+          cat "$GITHUB_WORKSPACE/check/report.txt"
+          grep -q '^FINE' "$GITHUB_WORKSPACE/check/report.txt"
+
+      - name: Give the files fixed names, so links to them keep working
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir out
+          cd desktop/build/compose/binaries/main
+          out="$GITHUB_WORKSPACE/out"
+          for f in deb/*.deb; do [ -f "$f" ] && cp "$f" "$out/CuttleCinema-linux.deb"; done
+          for f in msi/*.msi; do [ -f "$f" ] && cp "$f" "$out/CuttleCinema-windows.msi"; done
+          for f in dmg/*.dmg; do [ -f "$f" ] && cp "$f" "$out/CuttleCinema-mac.dmg"; done
+          if [ "$RUNNER_OS" = Linux ]; then
+            tar -C app -czf "$out/CuttleCinema-linux.tar.gz" CuttleCinema
+            gh release download 1.9.1 -R AppImage/appimagetool -p appimagetool-x86_64.AppImage -D "$RUNNER_TEMP"
+            echo "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  $RUNNER_TEMP/appimagetool-x86_64.AppImage" | sha256sum -c -
+            chmod +x "$RUNNER_TEMP/appimagetool-x86_64.AppImage"
+            "$GITHUB_WORKSPACE/desktop/packaging/appimage.sh" app/CuttleCinema "$RUNNER_TEMP/appimagetool-x86_64.AppImage" "$out/CuttleCinema-linux.AppImage"
+          fi
+          ls -lh "$out"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: check-${{ matrix.mpv }}
+          path: |
+            check/report.txt
+            check/picture.png
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package-${{ matrix.mpv }}
+          path: out
+          compression-level: 0
+          retention-days: 7
+
+  # Only once all three have played a film.
+  release:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: package-*
+          merge-multiple: true
+          path: out
+      - uses: softprops/action-gh-release@v3
+        with:
+          tag_name: desktop-latest
+          name: CuttleCinema for your computer
+          body: |
+            Version 1.0.${{ github.run_number }}, for Linux, Windows and Macs with Apple's own processors.
+
+            - **Linux**: the AppImage runs on most systems made since 2024. Allow it to run in its properties, then open it. There's a .deb for Ubuntu and Debian too.
+            - **Windows and Mac**: these aren't signed yet, so your computer warns you the first time.
+          files: out/*
+          prerelease: true
+          make_latest: false
