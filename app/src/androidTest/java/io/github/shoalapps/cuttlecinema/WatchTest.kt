@@ -728,7 +728,7 @@ class WatchTest {
             val jobs = app.getSystemService(android.app.job.JobScheduler::class.java)
             val title = AppGraph.store.watching.value.first().title
             silent = true
-            instrumentation.runOnMainSync { account.marked(title, listOf(io.github.shoalapps.cuttlecinema.data.Episode("1:1", 1, 1, "Part 1")), true) }
+            instrumentation.runOnMainSync { account.marked(title, listOf(io.github.shoalapps.cuttlecinema.data.Episode(emptyList(), "Part 1", 1, 1)), true) }
             compose.waitUntil(15_000) { jobs.allPendingJobs.size == 2 }
             val before = pushes()
             silent = false
