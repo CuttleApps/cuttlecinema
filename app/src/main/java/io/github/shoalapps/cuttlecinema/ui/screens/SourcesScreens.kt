@@ -2,6 +2,7 @@
 
 package io.github.shoalapps.cuttlecinema.ui.screens
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -27,6 +28,7 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -63,6 +65,7 @@ import io.github.shoalapps.common.expressive.settingsGroup
 import io.github.shoalapps.cuttlecinema.AppGraph
 import io.github.shoalapps.cuttlecinema.data.AddonLink
 import io.github.shoalapps.cuttlecinema.data.AddonSource
+import io.github.shoalapps.cuttlecinema.data.ServerSource
 import io.github.shoalapps.cuttlecinema.data.Source
 import io.github.shoalapps.cuttlecinema.data.SourceException
 import io.github.shoalapps.cuttlecinema.data.typeName
@@ -80,7 +83,7 @@ import io.github.shoalapps.common.ui.LocalisedText as Text
 
 /** Sources: paste an add-on's link to add one, and drag them into the order Home should use. */
 @Composable
-fun SourcesScreen(link: String?, onLinkTaken: () -> Unit, onSource: (Source) -> Unit) {
+fun SourcesScreen(link: String?, onLinkTaken: () -> Unit, onSource: (Source) -> Unit, onServer: () -> Unit) {
     val store = AppGraph.store
     val sources by store.sources.collectAsState()
     val context = LocalContext.current
@@ -136,8 +139,11 @@ fun SourcesScreen(link: String?, onLinkTaken: () -> Unit, onSource: (Source) -> 
                         keyboardActions = KeyboardActions(onGo = { check(typed) }),
                         modifier = Modifier.fillMaxWidth().testTag("addon-link"),
                     )
-                    Button(onClick = { check(typed) }, enabled = typed.isNotBlank() && !checking, modifier = Modifier.padding(top = 4.dp).testTag("addon-check")) {
-                        if (checking) LoadingIndicator(Modifier.size(24.dp)) else Text("Add")
+                    Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { check(typed) }, enabled = typed.isNotBlank() && !checking, modifier = Modifier.testTag("addon-check")) {
+                            if (checking) LoadingIndicator(Modifier.size(24.dp)) else Text("Add")
+                        }
+                        OutlinedButton(onClick = onServer, modifier = Modifier.testTag("add-server")) { Text("Silo, Jellyfin or Emby") }
                     }
                 }
             }
@@ -256,6 +262,16 @@ fun SourceScreen(key: String, onBack: () -> Unit) {
                     }
                     if (source.manifest.configurable) row { SettingsLink("Set up", "Opens its own page in your browser", it) { openExternal(context, AddonLink.at(key, "configure")) } }
                 }
+                if (source is ServerSource) row {
+                    SettingsLink("Check for changes", "Looks for new libraries", it, trailingArrow = false) {
+                        scope.launch {
+                            try {
+                                store.saveServer(source.server.copy(libraries = source.libraries()))
+                                toast(context, "${source.name} is up to date")
+                            } catch (e: SourceException) { toast(context, e.message.orEmpty()) }
+                        }
+                    }
+                }
                 row { SettingsLink("Remove", null, it, trailingArrow = false) { removing = true } }
             }
         }
@@ -263,7 +279,7 @@ fun SourceScreen(key: String, onBack: () -> Unit) {
     if (removing) AlertDialog(
         onDismissRequest = { removing = false },
         title = { Text("Remove ${source.name}?") },
-        text = { Text("Its films and shows leave the app. You'd need its link to add it again.") },
+        text = { Text(if (source is ServerSource) "Its films and shows leave the app, and nothing on the server changes. You'd sign in to add it again." else "Its films and shows leave the app. You'd need its link to add it again.") },
         confirmButton = { Button(onClick = { removing = false; store.removeSource(key) }) { Text("Remove") } },
         dismissButton = { TextButton(onClick = { removing = false }) { Text("Cancel") } },
     )

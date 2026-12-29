@@ -1,6 +1,5 @@
 package io.github.shoalapps.cuttlecinema.data
 
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -127,23 +126,6 @@ class AddonSource(val manifest: Manifest, private val client: AddonClient, priva
         suspend fun fetch(base: String, client: AddonClient, log: ErrorLog): Pair<AddonSource, String> = noting(log, base, Step.ADDING, null) {
             val text = client.get(AddonLink.at(base, "manifest.json"))
             AddonSource(AddonParser.manifest(base, text), client, log) to text
-        }
-
-        /** Does [work], and logs it if it fails. A fault of the app's own is reported like any other, not as a crash. */
-        private suspend fun <T> noting(log: ErrorLog, key: String, step: Step, type: String?, work: suspend () -> T): T {
-            val start = System.nanoTime()
-            fun ms() = (System.nanoTime() - start) / 1_000_000
-            try {
-                return work()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: SourceException) {
-                log.failed(key, step, type, e.fault, e.code, ms())
-                throw e
-            } catch (e: Exception) {
-                log.failed(key, step, type, Fault.UNEXPECTED, null, ms(), e)
-                throw SourceException("Something went wrong in the app. The error log in Settings has the details.", Fault.UNEXPECTED)
-            }
         }
     }
 }

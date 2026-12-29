@@ -11,30 +11,45 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-/** Fetches for add-ons. Links are never put in messages or logs, because they can hold keys. */
+/** Fetches for add-ons and media servers. Links are never put in messages or logs, because they can hold keys. */
 class AddonClient(http: OkHttpClient) {
     // Add-ons that search other sites can take a while to answer.
     private val http = http.newBuilder().callTimeout(40, TimeUnit.SECONDS).readTimeout(40, TimeUnit.SECONDS).build()
 
+    /** What a site said, whether or not it was an error. */
+    class Answer(val code: Int, val text: String)
+
     suspend fun get(url: String): String {
-        val request = runCatching { Request.Builder().url(url).header("Accept", "application/json").header("User-Agent", "CuttleCinema").build() }
+        val answer = ask(url)
+        if (answer.code !in 200..299) throw refused(url.toHttpUrl().host, answer.code)
+        return answer.text
+    }
+
+    /** Sends [json] when there is some. Throws only when no answer came. */
+    suspend fun ask(url: String, headers: Map<String, String> = emptyMap(), json: String? = null): Answer {
+        val request = runCatching {
+            Request.Builder().url(url).header("Accept", "application/json").header("User-Agent", "CuttleCinema")
+                .apply { headers.forEach { (k, v) -> header(k, v) }; json?.let { post(it.toRequestBody("application/json".toMediaType())) } }.build()
+        }
             .getOrElse { throw SourceException("This isn't a link the app can open.", Fault.BAD_LINK) }
         return withContext(Dispatchers.IO) {
             val response = try { http.newCall(request).await() } catch (e: IOException) {
                 throw unreachable(request.url.host, e)
             }
             response.use {
-                if (!it.isSuccessful) throw refused(request.url.host, it.code)
                 val source = it.body!!.source()
                 try {
                     if (source.request(MAX_BYTES + 1)) throw SourceException("${request.url.host} sent more than the app can read.", Fault.TOO_BIG)
-                    source.buffer.readUtf8().removePrefix("\uFEFF")
+                    Answer(it.code, source.buffer.readUtf8().removePrefix("\uFEFF"))
                 } catch (e: IOException) {
                     throw if (e is InterruptedIOException) unreachable(request.url.host, e) else SourceException("The connection to ${request.url.host} was lost.", Fault.CUT_OFF)
                 }
@@ -51,7 +66,7 @@ class AddonClient(http: OkHttpClient) {
         else -> SourceException("Couldn't reach $host. Check the link and your connection.", Fault.CUT_OFF)
     }
 
-    private fun refused(host: String, code: Int) = SourceException(
+    fun refused(host: String, code: Int) = SourceException(
         when (code) {
             401, 403 -> "$host turned the app away ($code). Its link may have expired, or need setting up again."
             404, 410 -> "$host doesn't have this ($code)."

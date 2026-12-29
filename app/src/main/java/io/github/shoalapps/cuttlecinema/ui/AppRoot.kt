@@ -71,6 +71,7 @@ import io.github.shoalapps.cuttlecinema.ui.screens.CategoryScreen
 import io.github.shoalapps.cuttlecinema.ui.screens.LogScreen
 import io.github.shoalapps.cuttlecinema.ui.screens.NuvioScreen
 import io.github.shoalapps.cuttlecinema.ui.screens.SearchScreen
+import io.github.shoalapps.cuttlecinema.ui.screens.ServerScreen
 import io.github.shoalapps.cuttlecinema.ui.screens.SettingsScreen
 import io.github.shoalapps.cuttlecinema.ui.screens.ShelvesScreen
 import io.github.shoalapps.common.ui.LocalisedIcon as Icon
@@ -187,7 +188,8 @@ fun AppRoot(vm: PlayerModel, inPip: Boolean, addonLink: String?, onLinkTaken: ()
                                 )
                             }
                         }
-                        composable("sources") { SourcesScreen(addonLink, onLinkTaken, onSource = { nav.navigate("source/${Uri.encode(it.key)}") }) }
+                        composable("sources") { SourcesScreen(addonLink, onLinkTaken, onSource = { nav.navigate("source/${Uri.encode(it.key)}") }, onServer = { nav.navigate("server") }) }
+                        composable("server") { ServerScreen(onBack = { nav.popBackStack() }) }
                         composable("source/{key}") { e -> SourceScreen(e.arguments?.getString("key").orEmpty(), onBack = { nav.popBackStack() }) }
                         composable("search") { SearchScreen(onBack = { nav.popBackStack() }, onTitle = { openTitle(it, null) }) }
                         composable("settings") { SettingsScreen(onBack = { nav.popBackStack() }, onLog = { nav.navigate("log") }, onNuvio = { nav.navigate("nuvio") }) }
