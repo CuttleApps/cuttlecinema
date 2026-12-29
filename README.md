@@ -1,6 +1,6 @@
-# Cuttle Cinema
+# CuttleCinema
 
-Cuttle Cinema is an Android app for films and shows from sources you add yourself. It comes with nothing to watch built in.
+CuttleCinema is an Android app for films and shows from sources you add yourself. It comes with nothing to watch built in.
 It's one of the [Cuttle Apps](https://shoalapps.github.io), and shares its layout and Material You style with
 [CuttleTube](https://github.com/ShoalApps/cuttletube).
 

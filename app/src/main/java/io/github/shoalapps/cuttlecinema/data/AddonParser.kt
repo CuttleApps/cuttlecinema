@@ -14,9 +14,10 @@ data class Extra(val name: String, val required: Boolean, val options: List<Stri
 
 data class Catalog(val type: String, val id: String, val name: String, val extras: List<Extra>) {
     /** Can be shown without asking for anything first. */
-    val browsable get() = extras.none { it.required }
+    val browsable get() = extras.none { it.required && it != genreNeeded }
+    private val genreNeeded get() = extras.firstOrNull { it.name == "genre" && it.required && it.options.isNotEmpty() }
     val searchable get() = extras.any { it.name == "search" } && extras.none { it.required && it.name != "search" }
-    val category get() = Category(id, type, name, extras.firstOrNull { it.name == "genre" }?.options.orEmpty(), extras.any { it.name == "skip" })
+    val category get() = Category(id, type, name, extras.firstOrNull { it.name == "genre" }?.options.orEmpty(), extras.any { it.name == "skip" }, needsGenre = genreNeeded != null)
 }
 
 /** An add-on's manifest. [base] is its link without "/manifest.json", and can hold the user's own keys. */
@@ -32,7 +33,7 @@ data class Manifest(
     val configurable: Boolean,
 ) {
     fun answers(resource: String, type: String, id: String) = resources.any { r ->
-        r.name == resource && type in r.types && (r.idPrefixes.isEmpty() || r.idPrefixes.any(id::startsWith))
+        r.name == resource && (r.types.isEmpty() || type in r.types) && (r.idPrefixes.isEmpty() || r.idPrefixes.any(id::startsWith))
     }
 }
 
@@ -43,9 +44,12 @@ data class Manifest(
 object AddonParser {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
-    private fun parse(text: String): JsonObject =
+    private fun parse(text: String, problem: String = "It sent something the app can't read."): JsonObject =
         runCatching { json.parseToJsonElement(text) }.getOrNull() as? JsonObject
-            ?: throw SourceException("This link didn't give an add-on. Check that you copied all of it.")
+            ?: if (text.trimStart().startsWith("<")) throw SourceException(if (problem == NOT_AN_ADDON) problem else "It sent a web page instead of an answer. It may be down, or its link may have expired.", Fault.WEB_PAGE)
+            else throw SourceException(problem, Fault.UNREADABLE)
+
+    private const val NOT_AN_ADDON = "This link didn't give an add-on. Check that you copied all of it."
 
     private fun JsonObject.text(key: String): String? =
         (this[key] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.content?.trim()?.takeIf { it.isNotEmpty() }
@@ -66,14 +70,14 @@ object AddonParser {
     }
 
     fun manifest(base: String, text: String): Manifest {
-        val o = parse(text)
+        val o = parse(text, NOT_AN_ADDON)
         // Nuvio's "plugins" are repositories of scraper code to run on the phone, not add-ons.
         if (o["scrapers"] is JsonArray && o["resources"] == null) {
-            throw SourceException("This is a Nuvio plugin, which runs its own code on your phone. Cuttle Cinema only uses add-ons.")
+            throw SourceException("This is a Nuvio plugin, which runs its own code on your phone. CuttleCinema only uses add-ons.", Fault.PLUGIN)
         }
         val name = o.text("name")
-        if (o.text("id") == null || name == null || o["resources"] !is JsonArray) {
-            throw SourceException("This link works, but it isn't an add-on.")
+        if (name == null || o["resources"] !is JsonArray) {
+            throw SourceException("This link works, but it isn't an add-on.", Fault.NOT_AN_ADDON)
         }
         val types = o["types"].strings()
         val prefixes = o["idPrefixes"].strings()
@@ -176,6 +180,7 @@ object AddonParser {
         return Version(
             name = o.text("name").orEmpty(),
             detail = o.text("description") ?: o.text("title").orEmpty(),
+            torrent = o.text("infoHash") != null || o.text("url")?.startsWith("magnet:", true) == true,
             kind = if (play != null) Version.Kind.PLAY else if (open != null) Version.Kind.OPEN else Version.Kind.UNSUPPORTED,
             url = play ?: open.orEmpty(),
             headers = hints?.obj("proxyHeaders")?.obj("request").orEmpty().mapNotNull { (k, v) ->

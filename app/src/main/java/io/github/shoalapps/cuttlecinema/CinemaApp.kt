@@ -7,6 +7,7 @@ import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.crossfade
 import io.github.shoalapps.cuttlecinema.data.AddonClient
 import io.github.shoalapps.cuttlecinema.data.Catalogues
+import io.github.shoalapps.cuttlecinema.data.ErrorLog
 import io.github.shoalapps.cuttlecinema.data.Store
 import io.github.shoalapps.cuttlecinema.player.PlayerModel
 import kotlinx.coroutines.CoroutineScope
@@ -20,6 +21,12 @@ class CinemaApp : Application(), SingletonImageLoader.Factory {
     override fun onCreate() {
         super.onCreate()
         AppGraph.app = this
+        // Noted for the error log, then left to Android as before.
+        val before = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            runCatching { AppGraph.log.crashed(error) }
+            before?.uncaughtException(thread, error)
+        }
     }
 
     override fun newImageLoader(context: coil3.PlatformContext) = ImageLoader.Builder(context)
@@ -33,9 +40,10 @@ object AppGraph {
     lateinit var app: CinemaApp
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     val http by lazy { OkHttpClient() }
-    val store by lazy { Store(app, client) }
+    val log by lazy { ErrorLog(File(app.noBackupFilesDir, "error-log.json")) }
+    val store by lazy { Store(app, client, log) }
     val client by lazy { AddonClient(http.newBuilder().cache(Cache(File(app.cacheDir, "addons"), 20L * 1024 * 1024)).build()) }
     val catalogues by lazy { Catalogues(scope, store) }
     /** Outlives the activity, so playback carries on in the background. */
-    val player by lazy { PlayerModel(app, scope, store) }
+    val player by lazy { PlayerModel(app, scope, store, log) }
 }

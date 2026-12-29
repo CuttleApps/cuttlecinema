@@ -1,5 +1,5 @@
 {
-  "name": "Cuttle Cinema",
+  "name": "CuttleCinema",
   "description": "Films and shows from sources you add yourself.",
   "icon": "app/src/main/res/drawable/ic_launcher_foreground.xml",
   "colours": "app/src/main/res/values/icon_colors.xml"

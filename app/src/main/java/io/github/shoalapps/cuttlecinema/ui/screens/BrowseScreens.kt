@@ -155,7 +155,7 @@ fun ShelvesScreen(
                 if (source == null && carryOn.isNotEmpty()) item(key = "carry-on") { CarryOnRow(carryOn) { onTitle(it.title, it.episodeKey) } }
                 when {
                     sources.isEmpty() -> item(key = "empty") {
-                        EmptyState(Icons.Rounded.Extension, "Bring your own films", "Cuttle Cinema comes with nothing to watch built in. Add a Stremio or Nuvio add-on and its films and shows appear here.") {
+                        EmptyState(Icons.Rounded.Extension, "Bring your own films", "CuttleCinema comes with nothing to watch built in. Add a Stremio or Nuvio add-on and its films and shows appear here.") {
                             Button(onClick = onSources) { Text("Add a source") }
                         }
                     }
@@ -212,14 +212,15 @@ private fun Chip(label: String, selected: Boolean, localise: Boolean = false, on
 private fun AppLogo() {
     Row(verticalAlignment = Alignment.CenterVertically) {
         androidx.compose.material3.Icon(painterResource(R.drawable.ic_stat_cuttle), null, Modifier.size(28.dp), tint = MaterialTheme.colorScheme.primary)
-        Text("Cuttle Cinema", localise = false, style = MaterialTheme.typography.titleLargeEmphasized, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 8.dp))
+        Text("CuttleCinema", localise = false, style = MaterialTheme.typography.titleLargeEmphasized, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 8.dp))
     }
 }
 
 /** All of one category, with the genres it offers. */
 @Composable
 fun CategoryScreen(row: CategoryRow, onBack: () -> Unit, onTitle: (Title) -> Unit) {
-    var genre by rememberSaveable { mutableStateOf<String?>(null) }
+    val genres = row.category.genres
+    var genre by rememberSaveable { mutableStateOf(if (row.category.needsGenre) genres.first() else null) }
     val list = AppGraph.catalogues.list(row, genre)
     LaunchedEffect(list) { list.start() }
     val state = rememberLazyGridState()
@@ -247,8 +248,8 @@ fun CategoryScreen(row: CategoryRow, onBack: () -> Unit, onTitle: (Title) -> Uni
         ) {
             if (row.category.genres.isNotEmpty()) item(key = "genres", span = { GridItemSpan(maxLineSpan) }) {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    item { Chip("All", genre == null, localise = true) { genre = null } }
-                    items(row.category.genres) { g -> Chip(g, genre == g) { genre = if (genre == g) null else g } }
+                    if (!row.category.needsGenre) item { Chip("All", genre == null, localise = true) { genre = null } }
+                    items(row.category.genres) { g -> Chip(g, genre == g) { genre = if (genre == g && !row.category.needsGenre) null else g } }
                 }
             }
             itemsIndexed(list.titles, key = { _, t -> t.key }) { i, t -> PosterCard(t, { onTitle(t) }, Modifier.staggeredReveal(i)) }

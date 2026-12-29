@@ -1,7 +1,11 @@
 package io.github.shoalapps.cuttlecinema.data
 
 import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.ConnectException
+import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -19,24 +23,44 @@ class AddonClient(http: OkHttpClient) {
     private val http = http.newBuilder().callTimeout(40, TimeUnit.SECONDS).readTimeout(40, TimeUnit.SECONDS).build()
 
     suspend fun get(url: String): String {
-        val request = runCatching { Request.Builder().url(url).header("Accept", "application/json").build() }
-            .getOrElse { throw SourceException("This isn't a link the app can open.") }
+        val request = runCatching { Request.Builder().url(url).header("Accept", "application/json").header("User-Agent", "CuttleCinema").build() }
+            .getOrElse { throw SourceException("This isn't a link the app can open.", Fault.BAD_LINK) }
         return withContext(Dispatchers.IO) {
             val response = try { http.newCall(request).await() } catch (e: IOException) {
-                throw SourceException("Couldn't reach ${request.url.host}. Check the link and your connection.")
+                throw unreachable(request.url.host, e)
             }
             response.use {
-                if (!it.isSuccessful) throw SourceException("${request.url.host} answered with an error (${it.code}).")
+                if (!it.isSuccessful) throw refused(request.url.host, it.code)
                 val source = it.body!!.source()
                 try {
-                    if (source.request(MAX_BYTES + 1)) throw SourceException("${request.url.host} sent more than the app can read.")
-                    source.buffer.readUtf8()
+                    if (source.request(MAX_BYTES + 1)) throw SourceException("${request.url.host} sent more than the app can read.", Fault.TOO_BIG)
+                    source.buffer.readUtf8().removePrefix("\uFEFF")
                 } catch (e: IOException) {
-                    throw SourceException("The connection to ${request.url.host} was lost.")
+                    throw if (e is InterruptedIOException) unreachable(request.url.host, e) else SourceException("The connection to ${request.url.host} was lost.", Fault.CUT_OFF)
                 }
             }
         }
     }
+
+    private fun unreachable(host: String, e: IOException) = when (e) {
+        is UnknownHostException -> SourceException("Couldn't find $host. Check the link and your connection.", Fault.NOT_FOUND)
+        // OkHttp's own time limit and a silent connection are both kinds of this.
+        is InterruptedIOException -> SourceException("$host took too long to answer. Try again in a moment.", Fault.TOO_SLOW)
+        is SSLException -> SourceException("$host didn't give a secure connection.", Fault.NOT_SECURE)
+        is ConnectException -> SourceException("$host isn't accepting connections. It may be offline.", Fault.NO_ANSWER)
+        else -> SourceException("Couldn't reach $host. Check the link and your connection.", Fault.CUT_OFF)
+    }
+
+    private fun refused(host: String, code: Int) = SourceException(
+        when (code) {
+            401, 403 -> "$host turned the app away ($code). Its link may have expired, or need setting up again."
+            404, 410 -> "$host doesn't have this ($code)."
+            429 -> "$host has had too many requests ($code). Try again in a while."
+            in 500..599 -> "$host is having trouble ($code). Try again later."
+            else -> "$host answered with an error ($code)."
+        },
+        Fault.ERROR_CODE, code,
+    )
 
     private suspend fun Call.await(): Response = suspendCancellableCoroutine { waiting ->
         enqueue(object : Callback {

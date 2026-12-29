@@ -28,7 +28,7 @@ data class Title(
     val directors: List<String> = emptyList(),
 ) {
     /** For lists on screen, and for remembering where you got to. */
-    val key get() = "$type|" + (imdb ?: refs.first().id)
+    val key get() = "$type|" + (imdb ?: refs.first().let { "${it.id}|${it.source.hashCode()}" })
 
     fun sameAs(other: Title) = type == other.type &&
         (if (imdb != null && other.imdb != null) imdb == other.imdb else refs.any { a -> other.refs.any { it.source == a.source && it.id == a.id } })
@@ -67,6 +67,8 @@ data class Version(
     val filename: String? = null,
     val videoHash: String? = null,
     val videoSize: Long? = null,
+    /** Shared between people rather than sent from a site. */
+    val torrent: Boolean = false,
 ) {
     enum class Kind { PLAY, OPEN, UNSUPPORTED }
 }

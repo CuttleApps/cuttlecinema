@@ -3,6 +3,7 @@ package io.github.shoalapps.cuttlecinema
 import android.graphics.Bitmap
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -197,6 +198,21 @@ class WatchTest {
         assertTrue(AppGraph.store.watching.value.single().positionMs >= 20_000)
     }
 
+    @Test fun theErrorLogSaysWhatFailedAndNotWhere() {
+        AppGraph.log.clear()
+        addBoth()
+        waitFor("Broken shelf")
+        compose.waitUntil(15_000) { !AppGraph.log.isEmpty }
+        compose.onNode(androidx.compose.ui.test.hasContentDescription("Settings")).performClick()
+        waitFor("Error log")
+        compose.onNodeWithText("Error log").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("log-text"), 5_000)
+        shot("12-log")
+        waitFor("it answered with an error (500)")
+        compose.onAllNodesWithText("Beta", substring = true).assertCountEquals(0)
+        compose.onAllNodesWithText("${server.port}", substring = true).assertCountEquals(0)
+    }
+
     @Test fun searchMergesEverySource() {
         addBoth()
         compose.onNode(androidx.compose.ui.test.hasContentDescription("Search")).performClick()
@@ -217,6 +233,10 @@ class WatchTest {
         waitFor("Slack Tide")
         compose.onNodeWithText("Slack Tide").performClick()
         waitFor("Episode two")
+        // The tap brings the streams up to where they can be seen.
+        compose.waitForIdle()
+        compose.onNodeWithText("Episode two").assertIsDisplayed()
+        waitFor("Streams for S1 E2")
         shot("10-show")
         instrumentation.runOnMainSync { player.close() }
 

@@ -32,7 +32,7 @@ import io.github.shoalapps.common.ui.LocalisedIcon as Icon
 import io.github.shoalapps.common.ui.LocalisedText as Text
 
 @Composable
-fun SettingsScreen(onBack: () -> Unit) {
+fun SettingsScreen(onBack: () -> Unit, onLog: () -> Unit) {
     val settings by AppGraph.store.settings.collectAsState()
     val context = LocalContext.current
     val update = AppGraph.store::updateSettings
@@ -49,7 +49,7 @@ fun SettingsScreen(onBack: () -> Unit) {
             settingsGroup("Appearance") {
                 row { SettingsChoices("Theme", null, listOf("System", "Light", "Dark"), settings.theme, it) { i -> update { s -> s.copy(theme = i) } } }
                 if (Build.VERSION.SDK_INT >= 31) row {
-                    SettingsToggle("Colours from your wallpaper", "Off uses Cuttle Cinema's violet", settings.dynamicColor, it) { on -> update { s -> s.copy(dynamicColor = on) } }
+                    SettingsToggle("Colours from your wallpaper", "Off uses CuttleCinema's violet", settings.dynamicColor, it) { on -> update { s -> s.copy(dynamicColor = on) } }
                 }
                 row { SettingsToggle("Pitch black", "Black backgrounds in the dark theme", settings.pitchBlack, it) { on -> update { s -> s.copy(pitchBlack = on) } } }
             }
@@ -61,6 +61,9 @@ fun SettingsScreen(onBack: () -> Unit) {
                     val steps = listOf(5, 10, 15, 30)
                     SettingsChoices("Double tap to skip", null, steps.map { s -> "${s}s" }, steps.indexOf(settings.doubleTapSeconds), it) { i -> update { s -> s.copy(doubleTapSeconds = steps[i]) } }
                 }
+            }
+            settingsGroup("Help") {
+                row { SettingsLink("Error log", "What went wrong lately, to read or share. Nothing is sent by itself.", it, onClick = onLog) }
             }
             settingsGroup("About") {
                 row { SettingsLink("Version ${BuildConfig.VERSION_NAME}", "One of the Cuttle Apps", it) { openExternal(context, "https://shoalapps.github.io") } }

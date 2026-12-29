@@ -23,7 +23,7 @@ data class Settings(
 private data class SavedSource(val base: String, val manifest: String, val hidden: Set<String> = emptySet(), val kind: String = "addon")
 
 /** Everything the app remembers, on this phone. */
-class Store(context: Context, private val client: AddonClient) {
+class Store(context: Context, private val client: AddonClient, private val log: ErrorLog) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
     /** Kept apart because sources can hold keys: this file is left out of cloud backups. */
@@ -44,7 +44,7 @@ class Store(context: Context, private val client: AddonClient) {
     private inline fun <reified T> read(text: String?): T? = text?.let { runCatching { json.decodeFromString<T>(it) }.getOrNull() }
 
     private fun entries() = saved.filter { it.kind == "addon" }.mapNotNull { s ->
-        runCatching { SourceEntry(AddonSource(AddonParser.manifest(s.base, s.manifest), client), s.hidden) }.getOrNull()
+        runCatching { SourceEntry(AddonSource(AddonParser.manifest(s.base, s.manifest), client, log), s.hidden) }.getOrNull()
     }
 
     fun updateSettings(change: (Settings) -> Settings) {

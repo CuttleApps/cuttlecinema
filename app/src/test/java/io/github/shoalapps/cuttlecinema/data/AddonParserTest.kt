@@ -58,4 +58,21 @@ class AddonParserTest {
         assertNull(AddonParser.page("""{"meta":null}""", "movie", "s"))
         assertTrue(AddonParser.versions("""{"streams":null}""").isEmpty())
     }
+
+    @Test fun listsThatNeedAGenreStartOnTheFirst() {
+        val m = AddonParser.manifest("https://a.b", """{"id":"x","name":"X","resources":["catalog"],"types":["movie"],
+            "catalogs":[{"type":"movie","id":"a","extra":[{"name":"genre","isRequired":true,"options":["Drama","Crime"]}]}]}""")
+        assertTrue(m.catalogs.single().browsable)
+        assertTrue(m.catalogs.single().category.needsGenre)
+    }
+
+    @Test fun anAddonThatNamesNoKindsIsAskedForAll() {
+        val m = AddonParser.manifest("https://a.b", """{"id":"x","name":"X","resources":["stream"]}""")
+        assertTrue(m.answers("stream", "series", "tt1:1:1"))
+    }
+
+    @Test fun tellsTorrentsFromOtherThingsItCannotPlay() {
+        val v = AddonParser.versions("""{"streams":[{"infoHash":"00"},{"url":"magnet:?xt=urn:btih:00"},{"nzbUrl":"https://n"}]}""")
+        assertEquals(listOf(true, true, false), v.map { it.torrent })
+    }
 }
