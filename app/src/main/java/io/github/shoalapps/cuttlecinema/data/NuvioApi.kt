@@ -1,6 +1,8 @@
 package io.github.shoalapps.cuttlecinema.data
 
+import io.github.shoalapps.cuttlecinema.player.Languages
 import java.io.IOException
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -23,6 +25,8 @@ import okhttp3.RequestBody.Companion.toRequestBody
 data class NuvioSession(val access: String, val refresh: String, val endsAt: Long)
 
 data class NuvioProfile(val index: Int, val name: String, val sharesAddons: Boolean, val locked: Boolean)
+/** What Nuvio's settings say about languages. Null is for what they don't say. */
+data class NuvioLanguages(val sound: String? = null, val soundSecond: String? = null, val subtitles: String? = null, val subtitleSecond: String? = null, val noSubtitles: Boolean = false)
 data class NuvioAddon(val url: String, val enabled: Boolean)
 @Serializable
 data class NuvioProgress(val contentId: String, val type: String, val season: Int?, val episode: Int?, val positionMs: Long, val durationMs: Long, val at: Long, val videoId: String = "") {
@@ -88,9 +92,12 @@ class NuvioApi(http: OkHttpClient, private val now: () -> Long = System::current
         }
     }
 
-    /** The languages for sound and subtitles, as far as they can be told. */
-    suspend fun languages(session: NuvioSession, profile: Int): Pair<String?, String?> =
-        languagesIn(rows(rpc("sync_pull_profile_settings_blob", session) { put("p_profile_id", profile); put("p_platform", "tv") }).firstOrNull()?.get("settings_json"))
+    /** The languages for sound and subtitles, as far as they can be told. The TV app's settings first, then the phone's. */
+    suspend fun languages(session: NuvioSession, profile: Int): NuvioLanguages {
+        suspend fun on(platform: String) =
+            languagesIn(rows(rpc("sync_pull_profile_settings_blob", session) { put("p_profile_id", profile); put("p_platform", platform) }).firstOrNull()?.get("settings_json"))
+        return on("tv").takeIf { it != NuvioLanguages() } ?: on("mobile")
+    }
 
     // ---------------- Asking ----------------
 
@@ -159,22 +166,31 @@ class NuvioApi(http: OkHttpClient, private val now: () -> Long = System::current
 
         /**
          * Nuvio's guide says any names can be used for settings, so this looks for ones that say "audio" or
-         * "subtitle" and "language", and only believes values that are languages.
+         * "subtitle" and "language", and only believes values that are languages or that turn them off.
          */
-        internal fun languagesIn(settings: JsonElement?): Pair<String?, String?> {
+        internal fun languagesIn(settings: JsonElement?): NuvioLanguages {
             val found = mutableListOf<Pair<String, String>>()
             fun look(at: JsonElement?, path: String) {
                 when (at) {
                     is JsonObject -> at.forEach { (k, v) -> look(v, "$path.${k.lowercase()}") }
                     is JsonArray -> look(at.firstOrNull(), path)
-                    is JsonPrimitive -> if (at.isString) found += path to at.content
+                    is JsonPrimitive -> if (at.isString) found += path to at.content.trim()
                     else -> Unit
                 }
             }
             look(settings, "")
-            fun first(vararg words: String) = found.filter { (path, _) -> words.any(path::contains) && "lang" in path && "secondary" !in path }
-                .firstNotNullOfOrNull { (_, value) -> io.github.shoalapps.cuttlecinema.player.Languages.code(value) }
-            return first("audio", "sound") to first("subtitle", "caption")
+            fun values(second: Boolean, vararg words: String) = found.filter { (path, _) ->
+                words.any(path::contains) && "lang" in path && second == ("second" in path || "fallback" in path)
+            }.map { it.second }
+            fun language(values: List<String>) = values.firstNotNullOfOrNull { v ->
+                if (v.lowercase() in setOf("device", "system")) Languages.code(Locale.getDefault().language) else Languages.code(v)
+            }
+            val subtitles = values(false, "subtitle", "caption")
+            return NuvioLanguages(
+                language(values(false, "audio", "sound")), language(values(true, "audio", "sound")),
+                language(subtitles), language(values(true, "subtitle", "caption")),
+                noSubtitles = subtitles.firstOrNull()?.lowercase() in setOf("none", "off", "disabled"),
+            )
         }
     }
 }

@@ -25,6 +25,9 @@ data class Settings(
     /** Two-letter codes. Blank leaves the choice to the file. */
     val soundLanguage: String = "",
     val subtitleLanguage: String = "",
+    /** For when there's nothing in the first. */
+    val soundSecond: String = "",
+    val subtitleSecond: String = "",
     /** 0 always shows them, 1 only when the sound is in another language, 2 never. */
     val subtitles: Int = 0,
     val torrents: Boolean = true,
@@ -57,6 +60,10 @@ class Store(context: Context, private val client: AddonClient, private val log: 
     private val _watching = MutableStateFlow(read<List<Watching>>(sourcePrefs.getString("watching", null)) ?: emptyList())
     /** Most recent first, one entry for each title. */
     val watching: StateFlow<List<Watching>> = _watching
+
+    private val _choices = MutableStateFlow(read<List<Choice>>(sourcePrefs.getString("choices", null)) ?: emptyList())
+    /** The sound and subtitles picked for each show and film. */
+    val choices: StateFlow<List<Choice>> = _choices
 
     private inline fun <reified T> read(text: String?): T? = text?.let { runCatching { json.decodeFromString<T>(it) }.getOrNull() }
 
@@ -112,6 +119,15 @@ class Store(context: Context, private val client: AddonClient, private val log: 
     fun watched(entry: Watching) = saveWatching(WatchList.update(_watching.value, entry.copy(at = System.currentTimeMillis())))
     fun nextUp(title: Title, episode: Episode) = saveWatching(WatchList.nextUp(_watching.value, title, episode, System.currentTimeMillis()))
     fun mergeWatching(others: List<Watching>) { if (others.isNotEmpty()) saveWatching(WatchList.merge(_watching.value, others)) }
+    fun choice(title: Title): Choice? = Choices.of(_choices.value, title)
+    fun choose(title: Title, change: (Choice) -> Choice) = saveChoices(Choices.update(_choices.value, title, change))
+    fun forgetChoices() = saveChoices(emptyList())
+
+    private fun saveChoices(list: List<Choice>) {
+        _choices.value = list
+        sourcePrefs.edit().putString("choices", json.encodeToString(list)).apply()
+    }
+
     fun forget(title: Title) = saveWatching(_watching.value.filterNot { it.title.sameAs(title) })
 
     private fun saveWatching(list: List<Watching>) {

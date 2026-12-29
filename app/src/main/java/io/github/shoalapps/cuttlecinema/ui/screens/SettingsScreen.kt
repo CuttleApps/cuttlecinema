@@ -38,16 +38,35 @@ import io.github.shoalapps.cuttlecinema.ui.components.openExternal
 import io.github.shoalapps.common.ui.LocalisedIcon as Icon
 import io.github.shoalapps.common.ui.LocalisedText as Text
 
+private const val SOUND = "Sound"
+private const val SOUND_SECOND = "Sound when that's missing"
+private const val SUBTITLES = "Subtitles"
+private const val SUBTITLES_SECOND = "Subtitles when those are missing"
+private const val NO_SECOND = "No second choice"
+
 @Composable
 fun SettingsScreen(onBack: () -> Unit, onLog: () -> Unit, onNuvio: () -> Unit) {
     val settings by AppGraph.store.settings.collectAsState()
+    val choices by AppGraph.store.choices.collectAsState()
     val context = LocalContext.current
     val update = AppGraph.store::updateSettings
     var picking by remember { mutableStateOf<String?>(null) }
     picking?.let { what ->
-        val sound = what == "Sound"
-        LanguagePicker(what, if (sound) settings.soundLanguage else settings.subtitleLanguage, { code ->
-            update { s -> if (sound) s.copy(soundLanguage = code) else s.copy(subtitleLanguage = code) }
+        val picked = when (what) {
+            SOUND -> settings.soundLanguage
+            SOUND_SECOND -> settings.soundSecond
+            SUBTITLES -> settings.subtitleLanguage
+            else -> settings.subtitleSecond
+        }
+        LanguagePicker(what, picked, if (what == SOUND || what == SUBTITLES) AS_THE_FILE_HAS_IT else NO_SECOND, { code ->
+            update { s ->
+                when (what) {
+                    SOUND -> s.copy(soundLanguage = code)
+                    SOUND_SECOND -> s.copy(soundSecond = code)
+                    SUBTITLES -> s.copy(subtitleLanguage = code)
+                    else -> s.copy(subtitleSecond = code)
+                }
+            }
         }) { picking = null }
     }
     Scaffold(
@@ -82,10 +101,15 @@ fun SettingsScreen(onBack: () -> Unit, onLog: () -> Unit, onNuvio: () -> Unit) {
                 row { SettingsLink("Nuvio", if (AppGraph.nuvio.signedIn) "Signed in" else "Bring over your add-ons, library, languages and where you got to", it, onClick = onNuvio) }
             }
             settingsGroup("Languages") {
-                fun name(code: String) = if (code.isEmpty()) AS_THE_FILE_HAS_IT else Tracks.languageName(code)
-                row { SettingsLink("Sound", name(settings.soundLanguage), it) { picking = "Sound" } }
-                row { SettingsLink("Subtitles", name(settings.subtitleLanguage), it) { picking = "Subtitles" } }
+                fun name(code: String, blank: String = AS_THE_FILE_HAS_IT) = if (code.isEmpty()) blank else Tracks.languageName(code)
+                row { SettingsLink(SOUND, name(settings.soundLanguage), it) { picking = SOUND } }
+                if (settings.soundLanguage.isNotEmpty()) row { SettingsLink(SOUND_SECOND, name(settings.soundSecond, NO_SECOND), it) { picking = SOUND_SECOND } }
+                row { SettingsLink(SUBTITLES, name(settings.subtitleLanguage), it) { picking = SUBTITLES } }
+                if (settings.subtitleLanguage.isNotEmpty()) row { SettingsLink(SUBTITLES_SECOND, name(settings.subtitleSecond, NO_SECOND), it) { picking = SUBTITLES_SECOND } }
                 row { SettingsChoices("Show subtitles", "If foreign shows them when the sound is in another language. Your add-ons are asked when the file has none.", listOf("Always", "If foreign", "Never"), settings.subtitles, it) { i -> update { s -> s.copy(subtitles = i) } } }
+                if (choices.isNotEmpty()) row {
+                    SettingsLink("Forget what I picked for each show", "What you pick while watching is used for the next episode, ahead of these settings", it) { AppGraph.store.forgetChoices() }
+                }
             }
             settingsGroup("Skipping") {
                 row { SettingsToggle("Skip buttons", "For intros, recaps and credits, where someone has timed them. Asks introdb.app about what you play.", settings.skipButtons, it) { on -> update { s -> s.copy(skipButtons = on) } } }

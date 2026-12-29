@@ -62,9 +62,11 @@ class ApiOfNuvioTest {
 
     @Test fun findsLanguagesWhateverTheyAreCalled() {
         fun read(text: String) = NuvioApi.languagesIn(Json.parseToJsonElement(text))
-        assertEquals(null to "en", read("""{"theme":"dark","player_quality":"auto","subtitle_language":"en","auto_play_next":true}"""))
-        assertEquals("ja" to "en", read("""{"player":{"preferredAudioLanguage":"jpn","subtitles":{"secondaryLanguage":"fr","language":"English"}}}"""))
-        assertEquals(null to null, read("""{"preferred_audio_language":"device","subtitle_language":"none","app_language":"de"}"""))
+        assertEquals(NuvioLanguages(subtitles = "en"), read("""{"theme":"dark","player_quality":"auto","subtitle_language":"en","auto_play_next":true}"""))
+        assertEquals(NuvioLanguages("ja", null, "en", "fr"), read("""{"player":{"preferredAudioLanguage":"jpn","subtitles":{"secondaryLanguage":"fr","language":"English"}}}"""))
+        val phone = java.util.Locale.getDefault().language
+        assertEquals(NuvioLanguages(sound = phone, noSubtitles = true), read("""{"preferred_audio_language":"device","subtitle_language":"none","app_language":"de"}"""))
+        assertEquals(NuvioLanguages(), read("""{"secondary_subtitle_language":"none","audio_boost":"high"}"""))
     }
 
     @Test fun theLaterOfTwoPlacesStays() {

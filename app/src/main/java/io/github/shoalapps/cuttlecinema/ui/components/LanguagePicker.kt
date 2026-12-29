@@ -28,9 +28,9 @@ import io.github.shoalapps.common.ui.LocalisedText as Text
 
 const val AS_THE_FILE_HAS_IT = "As the file has it"
 
-/** Picks a language for [title]. A blank code leaves the choice to the file. */
+/** Picks a language for [title]. [blank] is what no language is called. */
 @Composable
-fun LanguagePicker(title: String, picked: String, onPick: (String) -> Unit, onDismiss: () -> Unit) {
+fun LanguagePicker(title: String, picked: String, blank: String, onPick: (String) -> Unit, onDismiss: () -> Unit) {
     val choices = remember { listOf("") + Languages.choices() }
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Text(title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
@@ -41,7 +41,7 @@ fun LanguagePicker(title: String, picked: String, onPick: (String) -> Unit, onDi
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     // A language's name already comes in the phone's own language.
-                    if (code.isEmpty()) Text(AS_THE_FILE_HAS_IT, modifier = Modifier.weight(1f)) else Text(Tracks.languageName(code), localise = false, modifier = Modifier.weight(1f))
+                    if (code.isEmpty()) Text(blank, modifier = Modifier.weight(1f)) else Text(Tracks.languageName(code), localise = false, modifier = Modifier.weight(1f))
                     if (code == picked) Icon(Icons.Rounded.Check, "Selected", tint = MaterialTheme.colorScheme.primary)
                 }
             }

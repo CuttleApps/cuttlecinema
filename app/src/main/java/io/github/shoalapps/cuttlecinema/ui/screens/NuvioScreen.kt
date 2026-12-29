@@ -108,6 +108,7 @@ private fun SignIn(busy: Boolean, onSignIn: (String, String) -> Unit, onSite: ()
     var password by remember { mutableStateOf("") }
     val ready = !busy && '@' in email && password.isNotEmpty()
     val go = { if (ready) { onSignIn(email, password); password = "" } }
+    Text("Sign in here, with your Nuvio email and password.", style = MaterialTheme.typography.titleMedium)
     OutlinedTextField(
         email, { email = it }, Modifier.fillMaxWidth().testTag("nuvio-email").semantics { contentType = ContentType.EmailAddress },
         label = { Text("Email") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Next),
@@ -120,6 +121,6 @@ private fun SignIn(busy: Boolean, onSignIn: (String, String) -> Unit, onSite: ()
     Text("Your password goes straight to Nuvio to sign in, and CuttleCinema doesn't keep it.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Button(onClick = go, enabled = ready, modifier = Modifier.testTag("nuvio-sign-in")) { Text("Sign in") }
-        TextButton(onClick = onSite) { Text("About Nuvio") }
+        TextButton(onClick = onSite) { Text("Open Nuvio's website") }
     }
 }
