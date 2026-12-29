@@ -66,5 +66,5 @@ object AppGraph {
     val kept by lazy { Kept(File(app.cacheDir, "kept")) }
     val sounds by lazy { SoundRecords(File(app.noBackupFilesDir, "sounds")) }
     /** Outlives the activity, so playback carries on in the background. */
-    val player by lazy { PlayerModel(app, scope, store, log, skipTimes, sounds, sync, kept) { TorrentEngine(File(app.cacheDir, "torrents"), File(app.cacheDir, "torrents-known")) } }
+    val player by lazy { PlayerModel(app, scope, store, log, skipTimes, sounds, sync, kept, http) { TorrentEngine(File(app.cacheDir, "torrents"), File(app.cacheDir, "torrents-known")) } }
 }

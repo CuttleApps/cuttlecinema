@@ -121,7 +121,7 @@ fun AppRoot(vm: PlayerModel, inPip: Boolean, addonLink: String?, onLinkTaken: ()
     }
 
     val view = LocalView.current
-    val watching = vm.isPlaying && !vm.onTv
+    val watching = vm.awake
     DisposableEffect(watching) {
         view.keepScreenOn = watching
         onDispose { view.keepScreenOn = false }

@@ -310,13 +310,20 @@ private fun Episodes(vm: PlayerModel, onChosen: () -> Unit) {
     val watched = remember(marks, vm.title) { vm.title?.let { SeenList.watched(marks, it) }.orEmpty() }
     var held by remember(vm.title?.key) { mutableStateOf<Episode?>(null) }
     held?.let { EpisodeMenu(vm, it, watched, onStreams = { vm.choose(it); onChosen() }) { held = null } }
+    // A tapped episode plays. If there turns out to be nothing to play, the streams come up instead, to say why.
+    var tapped by remember(vm.title?.key) { mutableStateOf(false) }
+    LaunchedEffect(tapped, vm.playWhenFound, vm.torrentAsk) {
+        if (!tapped || vm.playWhenFound || vm.torrentAsk != null) return@LaunchedEffect
+        tapped = false
+        if (!vm.started) onChosen()
+    }
     val state = rememberLazyListState()
     LaunchedEffect(shown, vm.episode?.key) {
         val at = shown.indexOfFirst { it.key == vm.episode?.key }
         state.scrollToItem(at.coerceAtLeast(0))
     }
     Column {
-        vm.nextEpisode?.let { next -> NextUp(next) { vm.choose(next); vm.playFirst() } }
+        vm.nextEpisode?.let { next -> NextUp(next) { vm.playEpisode(next) } }
         if (seasons.size > 1) Text("Seasons", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp))
         if (seasons.size > 1) LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(seasons) { s ->
@@ -336,7 +343,7 @@ private fun Episodes(vm: PlayerModel, onChosen: () -> Unit) {
                         .width(176.dp)
                         .clip(RoundedCornerShape(16.dp))
                         .background(if (chosen) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
-                        .combinedClickable(onLongClickLabel = "Options", onLongClick = { held = e }) { vm.choose(e); onChosen() }
+                        .combinedClickable(onLongClickLabel = "Options", onLongClick = { held = e }) { vm.playEpisode(e); tapped = true }
                         .padding(6.dp)
                         .testTag("episode"),
                 ) {
