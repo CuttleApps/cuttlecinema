@@ -31,7 +31,10 @@ class NuvioAccount(context: Context, private val scope: CoroutineScope, private 
         val watchedTo: Long? = null,
         val library: List<Title> = emptyList(),
         val sound: String? = null,
+        val soundSecond: String? = null,
         val subtitles: String? = null,
+        val subtitleSecond: String? = null,
+        val noSubtitles: Boolean = false,
         val syncedAt: Long = 0,
         /** Watched here, and not sent yet. */
         val unsent: List<NuvioProgress> = emptyList(),
@@ -198,10 +201,22 @@ class NuvioAccount(context: Context, private val scope: CoroutineScope, private 
 
     /** Taken when Nuvio's changes, so a choice made here isn't undone by the next sync. */
     private suspend fun bringLanguages(profile: Int) {
-        val (sound, subtitles) = ask { api.languages(it, profile) }
-        if (sound != null && sound != saved.sound) store.updateSettings { it.copy(soundLanguage = sound) }
-        if (subtitles != null && subtitles != saved.subtitles) store.updateSettings { it.copy(subtitleLanguage = subtitles) }
-        save(saved.copy(sound = sound ?: saved.sound, subtitles = subtitles ?: saved.subtitles))
+        val now = ask { api.languages(it, profile) }
+        fun news(new: String?, old: String?) = new?.takeIf { it != old }
+        store.updateSettings { s ->
+            s.copy(
+                soundLanguage = news(now.sound, saved.sound) ?: s.soundLanguage,
+                soundSecond = news(now.soundSecond, saved.soundSecond) ?: s.soundSecond,
+                subtitleLanguage = news(now.subtitles, saved.subtitles) ?: s.subtitleLanguage,
+                subtitleSecond = news(now.subtitleSecond, saved.subtitleSecond) ?: s.subtitleSecond,
+                // Off there turns them off here, and back on there turns them back on.
+                subtitles = if (now.noSubtitles == saved.noSubtitles) s.subtitles else if (now.noSubtitles) 2 else 0,
+            )
+        }
+        save(saved.copy(
+            sound = now.sound ?: saved.sound, soundSecond = now.soundSecond ?: saved.soundSecond,
+            subtitles = now.subtitles ?: saved.subtitles, subtitleSecond = now.subtitleSecond ?: saved.subtitleSecond, noSubtitles = now.noSubtitles,
+        ))
     }
 
     private companion object { const val MOST = 25; const val MOST_UNSENT = 100 }

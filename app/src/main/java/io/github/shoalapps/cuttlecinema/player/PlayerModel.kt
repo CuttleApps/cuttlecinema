@@ -24,6 +24,7 @@ import io.github.shoalapps.cuttlecinema.data.Store
 import io.github.shoalapps.cuttlecinema.data.SubtitleLink
 import io.github.shoalapps.cuttlecinema.data.Title
 import io.github.shoalapps.cuttlecinema.data.TitlePage
+import io.github.shoalapps.cuttlecinema.data.TrackPick
 import io.github.shoalapps.cuttlecinema.data.Version
 import io.github.shoalapps.cuttlecinema.data.Watching
 import io.github.shoalapps.cuttlecinema.torrent.TorrentEngine
@@ -34,10 +35,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** What's open in the player sheet: the title, its episodes and versions, and the playback itself. */
 class PlayerModel(context: Context, private val scope: CoroutineScope, private val store: Store, private val log: ErrorLog, private val skipTimes: SkipTimes, private val sync: WatchSync, private val kept: Kept, startTorrents: () -> TorrentEngine) : MpvEngine.Events {
@@ -251,7 +254,9 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
         preparing = true
         // On a phone it can't run on, playing it says so.
         runCatching { player.prepare(pick.url, pick.headers, resume?.positionMs ?: 0, wishes()) }.onFailure { preparing = false; return }
-        delay(KEEP_READY_SECONDS * 1_000L)
+        soundPicked = false
+        subtitlesPicked = false
+        withTimeoutOrNull(KEEP_READY_SECONDS * 1_000L) { pickLikeLastTime(); awaitCancellation() }
         if (playing == null) dropPrepared()
     }
 
@@ -564,14 +569,16 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
             else -> player.play(next.url, next.headers, at, wishes())
         }
         subtitleJob?.cancel()
+        soundPicked = false
         subtitlesPicked = false
         subtitleJob = scope.launch {
-            launch { findSubtitles() }
-            store.sources.value.forEach { (source) ->
+            val asked = store.sources.value.map { (source) ->
                 launch {
                     try { subtitles = (subtitles + source.subtitles(title, episode, next)).distinctBy { it.url } } catch (e: SourceException) { }
                 }
             }
+            pickLikeLastTime()
+            findSubtitles { asked.all { it.isCompleted } }
         }
         saver?.cancel()
         saver = scope.launch {
@@ -629,25 +636,54 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
         return false
     }
 
-    fun selectAudio(track: Track) = player.selectAudio(track.id)
-    fun selectSubtitles(track: Track?) { subtitlesPicked = true; player.selectSubtitles(track?.id) }
-    fun addSubtitles(link: SubtitleLink) { subtitlesPicked = true; load(link) }
-    private fun load(link: SubtitleLink) = player.addSubtitles(link.url, Tracks.languageName(link.lang))
+    // Picked by hand, so it's remembered for the next episode, or for this film another day.
+    fun selectAudio(track: Track) {
+        soundPicked = true
+        player.selectAudio(track.id)
+        title?.let { t -> store.choose(t) { it.copy(sound = Tracks.pick(track)) } }
+    }
+    fun selectSubtitles(track: Track?) {
+        subtitlesPicked = true
+        player.selectSubtitles(track?.id)
+        title?.let { t -> store.choose(t) { it.copy(subtitles = track?.let(Tracks::pick), noSubtitles = track == null) } }
+    }
+    fun addSubtitles(link: SubtitleLink) {
+        subtitlesPicked = true
+        load(link)
+        title?.let { t -> store.choose(t) { it.copy(subtitles = TrackPick(Languages.code(link.lang), fromSource = true), noSubtitles = false) } }
+    }
+    private fun load(link: SubtitleLink) = player.addSubtitles(link.url, Tracks.languageName(link.lang), link.lang)
 
-    private fun wishes() = store.settings.value.let { MpvEngine.Wishes(it.soundLanguage, it.subtitleLanguage, it.subtitles) }
+    private fun wishes() = store.settings.value.let {
+        Tracks.wishes(title?.let(store::choice), listOf(it.soundLanguage, it.soundSecond), listOf(it.subtitleLanguage, it.subtitleSecond), it.subtitles)
+    }
 
-    /** Subtitles were chosen by hand, so they're left alone. */
+    /** Chosen by hand in what's playing, so they're left alone. */
+    private var soundPicked = false
     private var subtitlesPicked = false
 
-    /** When the file has no subtitles in the language asked for, takes them from a source that does. */
-    private suspend fun findSubtitles() {
+    /** The languages are asked for as a file opens. This finds the very track that was picked last time, where it has several in one language. */
+    private suspend fun pickLikeLastTime() {
+        val last = title?.let(store::choice) ?: return
+        while (engine?.tracks.isNullOrEmpty()) delay(100)
+        val tracks = engine?.tracks.orEmpty()
+        last.sound?.takeIf { !soundPicked }?.let { Tracks.like(it, tracks, Track.Kind.AUDIO) }?.takeIf { !it.selected }?.let { player.selectAudio(it.id) }
+        last.subtitles?.takeIf { !subtitlesPicked && !it.fromSource }?.let { Tracks.like(it, tracks, Track.Kind.SUBTITLES) }?.let {
+            if (!it.selected) player.selectSubtitles(it.id)
+            // So nothing is fetched to go in its place.
+            subtitlesPicked = true
+        }
+    }
+
+    /** When the file has no subtitles in the languages asked for, takes them from a source that does. [answered] says every source has. */
+    private suspend fun findSubtitles(answered: () -> Boolean) {
         val wishes = wishes()
         if (wishes.subtitles.isEmpty() || wishes.mode == 2) return
         while (tracks.isEmpty()) delay(250)
         // Sources can take a while, but subtitles that turn up much later would only surprise.
-        repeat(60) {
+        for (i in 1..60) {
             if (subtitlesPicked) return
-            when (val found = Tracks.subtitlesToAdd(tracks, subtitles, wishes)) {
+            when (val found = Tracks.subtitlesToAdd(tracks, subtitles, wishes, all = answered() || i == 60)) {
                 is Tracks.Add.Nothing -> return
                 is Tracks.Add.One -> return load(found.link)
                 is Tracks.Add.NotYet -> delay(500)

@@ -18,6 +18,7 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import io.github.shoalapps.cuttlecinema.player.Track
 import java.io.File
 import java.util.concurrent.TimeUnit
 import okhttp3.mockwebserver.Dispatcher
@@ -55,12 +56,17 @@ class WatchTest {
     private fun json(text: String) = MockResponse().setHeader("Content-Type", "application/json").setBody(text)
 
     private fun video(request: RecordedRequest): MockResponse {
+        val film = if (severalTracks) tracks else film
         val from = request.getHeader("Range")?.substringAfter("bytes=")?.substringBefore('-')?.toIntOrNull() ?: 0
         val part = Buffer().write(film, from, film.size - from)
         return MockResponse().setResponseCode(if (request.getHeader("Range") != null) 206 else 200)
             .setHeader("Content-Type", "video/x-matroska").setHeader("Accept-Ranges", "bytes")
             .setHeader("Content-Range", "bytes $from-${film.size - 1}/${film.size}").setBody(part)
     }
+
+    /** Sends a film with Japanese and two kinds of English sound, and two kinds of English subtitles. */
+    @Volatile private var severalTracks = false
+    private val tracks by lazy { instrumentation.context.assets.open("tracks.mkv").readBytes() }
 
     /** The add-ons stop answering, as with no signal. The film still plays. */
     @Volatile private var silent = false
@@ -135,6 +141,7 @@ class WatchTest {
             AppGraph.store.updateSettings { it.copy(subtitleLanguage = "") }
             AppGraph.store.sources.value.forEach { AppGraph.store.removeSource(it.source.key) }
             AppGraph.store.watching.value.forEach { AppGraph.store.forget(it.title) }
+            AppGraph.store.forgetChoices()
         }
         // It complains about the answer it is still holding back.
         runCatching { server.shutdown() }
@@ -368,6 +375,30 @@ class WatchTest {
         waitFor("Low Water")
         instrumentation.runOnMainSync { player.open(film.title.copy(description = null, runtime = null)) }
         waitFor("A lighthouse keeper counts")
+        instrumentation.runOnMainSync { player.close() }
+    }
+
+    @Test fun theNextEpisodeKeepsTheSoundAndSubtitles() {
+        severalTracks = true
+        addBoth()
+        compose.onNodeWithTag("shelves").performScrollToNode(hasText("New shows"))
+        waitFor("Harbour Lights")
+        compose.onNodeWithText("Harbour Lights").performClick()
+        waitFor("Episode one")
+        fun picked(kind: Track.Kind) = player.tracks.firstOrNull { it.kind == kind && it.selected }?.name
+        fun track(name: String) = player.tracks.first { it.name == name }
+        instrumentation.runOnMainSync { player.playFirst() }
+        compose.waitUntil(30_000) { player.firstFrame && player.tracks.size == 6 }
+        instrumentation.runOnMainSync { player.selectAudio(track("Dub")); player.selectSubtitles(track("Dialogue")) }
+        compose.waitUntil(10_000) { picked(Track.Kind.AUDIO) == "Dub" && picked(Track.Kind.SUBTITLES) == "Dialogue" }
+        instrumentation.runOnMainSync { player.choose(player.episodes[1]); player.playFirst() }
+        compose.waitUntil(30_000) { player.playing?.name == "Episode two" && player.firstFrame }
+        compose.waitUntil(10_000) { picked(Track.Kind.AUDIO) == "Dub" && picked(Track.Kind.SUBTITLES) == "Dialogue" }
+        // Off stays off too.
+        instrumentation.runOnMainSync { player.selectSubtitles(null); player.choose(player.episodes[0]); player.playFirst() }
+        compose.waitUntil(30_000) { player.playing?.name == "Episode one" && player.firstFrame }
+        compose.waitUntil(10_000) { picked(Track.Kind.AUDIO) == "Dub" }
+        assertEquals(null, picked(Track.Kind.SUBTITLES))
         instrumentation.runOnMainSync { player.close() }
     }
 

@@ -142,7 +142,13 @@ class MpvEngine(private val context: Context, private val events: Events) : MPVL
     // ---------------- Playing ----------------
 
     /** What to start with, where the file has it. */
-    data class Wishes(val sound: String = "", val subtitles: String = "", val mode: Int = 0)
+    data class Wishes(
+        /** Languages in the order they're wanted, as two-letter codes. None leaves it to the file. */
+        val sound: List<String> = emptyList(), val subtitles: List<String> = emptyList(),
+        val mode: Int = 0,
+        /** A source's subtitles rather than the file's own. */
+        val fromSource: Boolean = false,
+    )
 
     private data class Asked(val url: String, val headers: Map<String, String>, val startMs: Long, val wishes: Wishes)
     /** What was opened ahead of time and hasn't been played. */
@@ -189,8 +195,8 @@ class MpvEngine(private val context: Context, private val events: Events) : MPVL
             mpv.command(arrayOf("change-list", "http-header-fields", "append", "$k: $v"))
         }
         // Subtitles chosen for the last thing would otherwise carry over to this one.
-        mpv.setPropertyString("alang", if (wishes.sound.isEmpty()) "" else Languages.spellings(wishes.sound))
-        mpv.setPropertyString("slang", if (wishes.subtitles.isEmpty()) "" else Languages.spellings(wishes.subtitles))
+        mpv.setPropertyString("alang", wishes.sound.joinToString(",", transform = Languages::spellings))
+        mpv.setPropertyString("slang", wishes.subtitles.joinToString(",", transform = Languages::spellings))
         // Signs and songs in the sound's own language still show, where a file marks them.
         mpv.setPropertyString("subs-with-matching-audio", if (wishes.mode == 1) "forced" else "yes")
         mpv.setPropertyString("sid", if (wishes.mode == 2) "no" else "auto")
@@ -238,7 +244,7 @@ class MpvEngine(private val context: Context, private val events: Events) : MPVL
     fun changeSpeed(value: Float) = mpv.setPropertyDouble("speed", value.toDouble())
     fun selectAudio(id: Int) = mpv.setPropertyInt("aid", id)
     fun selectSubtitles(id: Int?) { if (id == null) mpv.setPropertyString("sid", "no") else mpv.setPropertyInt("sid", id) }
-    fun addSubtitles(url: String, label: String) = mpv.command(arrayOf("sub-add", url, "select", label))
+    fun addSubtitles(url: String, label: String, language: String) = mpv.command(arrayOf("sub-add", url, "select", label, language))
 
     // ---------------- Sound shared with other apps ----------------
 
