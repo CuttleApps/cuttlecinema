@@ -43,6 +43,8 @@ class MainActivity : ComponentActivity() {
         // Only a fresh launch: reopening from Recents hands over the same link again.
         if (savedInstanceState == null && (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) takeLink(intent)
 
+        AppGraph.nuvio.syncIfOld()
+
         lifecycleScope.launch {
             // The service, and the question about notifications, wait until there's something to play.
             snapshotFlow { player.started }.first { it }

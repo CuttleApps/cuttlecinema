@@ -8,6 +8,8 @@ import coil3.request.crossfade
 import io.github.shoalapps.cuttlecinema.data.AddonClient
 import io.github.shoalapps.cuttlecinema.data.Catalogues
 import io.github.shoalapps.cuttlecinema.data.ErrorLog
+import io.github.shoalapps.cuttlecinema.data.NuvioAccount
+import io.github.shoalapps.cuttlecinema.data.NuvioApi
 import io.github.shoalapps.cuttlecinema.data.SkipTimes
 import io.github.shoalapps.cuttlecinema.data.Store
 import io.github.shoalapps.cuttlecinema.player.PlayerModel
@@ -49,6 +51,8 @@ object AppGraph {
     val store by lazy { Store(app, client, log) }
     val client by lazy { AddonClient(http.newBuilder().cache(Cache(File(app.cacheDir, "addons"), 20L * 1024 * 1024)).build()) }
     val skipTimes by lazy { SkipTimes(client, log) }
+    val nuvioApi by lazy { NuvioApi(http) }
+    val nuvio by lazy { NuvioAccount(app, scope, nuvioApi, store, client, log) }
     val catalogues by lazy { Catalogues(scope, store) }
     /** Outlives the activity, so playback carries on in the background. */
     val player by lazy { PlayerModel(app, scope, store, log, skipTimes) { TorrentEngine(File(app.cacheDir, "torrents")) } }

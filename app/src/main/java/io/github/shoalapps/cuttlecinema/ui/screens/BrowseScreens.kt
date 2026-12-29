@@ -84,6 +84,7 @@ import io.github.shoalapps.cuttlecinema.ui.components.CategoryShelf
 import io.github.shoalapps.cuttlecinema.ui.components.CarryOnRow
 import io.github.shoalapps.cuttlecinema.ui.components.EmptyState
 import io.github.shoalapps.cuttlecinema.ui.components.LoadingRow
+import io.github.shoalapps.cuttlecinema.ui.components.LibraryShelf
 import io.github.shoalapps.cuttlecinema.ui.components.LocalBottomPadding
 import io.github.shoalapps.cuttlecinema.ui.components.PosterCard
 import io.github.shoalapps.cuttlecinema.ui.components.listPadding
@@ -120,6 +121,7 @@ fun ShelvesScreen(
     val refresh: () -> Unit = {
         refreshing = true
         AppGraph.catalogues.refresh()
+        AppGraph.nuvio.sync()
         // Each row shows its own progress from here, so this doesn't wait for the slowest.
         scope.launch { delay(400); refreshing = false }
     }
@@ -154,6 +156,8 @@ fun ShelvesScreen(
                 val (nextUp, carryOn) = watching.filter { type == null || it.title.type == type }.partition { it.isNext }
                 if (source == null && carryOn.isNotEmpty()) item(key = "carry-on") { CarryOnRow(carryOn) { onTitle(it.title, it.episodeKey) } }
                 if (source == null && nextUp.isNotEmpty()) item(key = "next-up") { CarryOnRow(nextUp, next = true) { onTitle(it.title, it.episodeKey) } }
+                val library = AppGraph.nuvio.library.filter { type == null || it.type == type }
+                if (source == null && library.isNotEmpty()) item(key = "library") { LibraryShelf(library) { onTitle(it, null) } }
                 when {
                     sources.isEmpty() -> item(key = "empty") {
                         EmptyState(Icons.Rounded.Extension, "Bring your own films", "CuttleCinema comes with nothing to watch built in. Add a Stremio or Nuvio add-on and its films and shows appear here.") {

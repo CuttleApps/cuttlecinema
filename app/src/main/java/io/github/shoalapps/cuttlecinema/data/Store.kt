@@ -95,8 +95,9 @@ class Store(context: Context, private val client: AddonClient, private val log: 
     fun position(title: Title, episodeKey: String?): Watching? =
         _watching.value.firstOrNull { it.title.sameAs(title) && it.episodeKey == episodeKey }
 
-    fun watched(entry: Watching) = saveWatching(WatchList.update(_watching.value, entry))
-    fun nextUp(title: Title, episode: Episode) = saveWatching(WatchList.nextUp(_watching.value, title, episode))
+    fun watched(entry: Watching) = saveWatching(WatchList.update(_watching.value, entry.copy(at = System.currentTimeMillis())))
+    fun nextUp(title: Title, episode: Episode) = saveWatching(WatchList.nextUp(_watching.value, title, episode, System.currentTimeMillis()))
+    fun mergeWatching(others: List<Watching>) { if (others.isNotEmpty()) saveWatching(WatchList.merge(_watching.value, others)) }
     fun forget(title: Title) = saveWatching(_watching.value.filterNot { it.title.sameAs(title) })
 
     private fun saveWatching(list: List<Watching>) {
@@ -115,9 +116,15 @@ object WatchList {
         return if (finished(entry.positionMs, entry.durationMs)) others else (listOf(entry) + others).take(KEEP)
     }
 
+    /** What was watched elsewhere. For a title that's in both, the later one stays. */
+    fun merge(list: List<Watching>, others: List<Watching>): List<Watching> {
+        val new = others.filter { o -> list.none { it.title.sameAs(o.title) && it.at >= o.at } }
+        return (list.filter { l -> new.none { it.title.sameAs(l.title) } } + new).sortedByDescending { it.at }.take(KEEP)
+    }
+
     /** The next episode takes the place of the one that was finished. */
-    fun nextUp(list: List<Watching>, title: Title, episode: Episode): List<Watching> =
-        (listOf(Watching(title, episode.key, episode.label, 0, 0)) + list.filterNot { it.title.sameAs(title) }).take(KEEP)
+    fun nextUp(list: List<Watching>, title: Title, episode: Episode, at: Long = 0): List<Watching> =
+        (listOf(Watching(title, episode.key, episode.label, 0, 0, at)) + list.filterNot { it.title.sameAs(title) }).take(KEEP)
 
     /** The last few minutes are credits, up to a twentieth of the running time. */
     fun finished(positionMs: Long, durationMs: Long) = durationMs > 0 && positionMs >= durationMs * 95 / 100
