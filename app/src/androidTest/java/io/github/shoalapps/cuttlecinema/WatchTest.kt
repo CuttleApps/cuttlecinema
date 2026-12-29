@@ -607,7 +607,10 @@ class WatchTest {
         instrumentation.runOnMainSync { player.seekTo(12_000); player.close() }
         compose.waitUntil(10_000) { sent.any { it.first == "/home/Sessions/Playing/Stopped" } }
         assertEquals("/home/Sessions/Playing", sent.map { it.first }.first { it.startsWith("/home/Sessions") })
-        val kept = File(instrumentation.targetContext.dataDir, "shared_prefs").listFiles().orEmpty()
+        fun kept() = File(instrumentation.targetContext.dataDir, "shared_prefs").listFiles().orEmpty()
+        // Android keeps a .bak beside a file only while it writes it, so it could go before it's read here.
+        compose.waitUntil(10_000) { kept().none { it.extension == "bak" } }
+        val kept = kept()
         assertTrue(kept.none { "hunter2" in it.readText() })
         assertTrue("shed" !in AppGraph.log.text("", AppGraph.store.sources.value.map { it.source }).lowercase())
     }
@@ -643,7 +646,10 @@ class WatchTest {
         assertTrue(sent.last { it.first.endsWith("/sync_push_watch_progress") }.second.contains("\"content_id\":\"tt0000009\",\"content_type\":\"series\",\"video_id\":\"tt0000009:1:2\",\"season\":1,\"episode\":2"))
         assertEquals(setOf("sync_push_watch_progress"), sent.map { it.first.substringAfterLast('/') }.filter { "push" in it || "delete" in it }.toSet())
         // Nothing of the password is left on the phone.
-        val kept = File(instrumentation.targetContext.dataDir, "shared_prefs").listFiles().orEmpty()
+        fun kept() = File(instrumentation.targetContext.dataDir, "shared_prefs").listFiles().orEmpty()
+        // Android keeps a .bak beside a file only while it writes it, so it could go before it's read here.
+        compose.waitUntil(10_000) { kept().none { it.extension == "bak" } }
+        val kept = kept()
         assertTrue(kept.none { "hunter2" in it.readText() || "me@example.com" in it.readText() })
     }
 
