@@ -338,6 +338,7 @@ class ServerSource(val server: SavedServer, private val client: AddonClient, pri
             type, o.text("Name").orEmpty(), listOf(Ref(key, id)), imdb(o),
             poster = picture(id, "Primary", (o["ImageTags"] as? JsonObject)?.text("Primary"), 400),
             background = picture(id, "Backdrop/0", backdrop, 1280),
+            logo = picture(id, "Logo", (o["ImageTags"] as? JsonObject)?.text("Logo"), 720),
             description = o.text("Overview"),
             releaseInfo = o.text("ProductionYear"),
             runtime = minutes?.takeIf { it > 0 && type == "movie" }?.let { "$it min" },

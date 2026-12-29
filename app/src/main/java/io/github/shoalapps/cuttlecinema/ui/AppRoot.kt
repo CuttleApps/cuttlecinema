@@ -44,7 +44,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
@@ -62,9 +61,9 @@ import io.github.shoalapps.cuttlecinema.data.Title
 import io.github.shoalapps.cuttlecinema.player.PlayerModel
 import io.github.shoalapps.cuttlecinema.ui.components.LocalBottomPadding
 import io.github.shoalapps.cuttlecinema.ui.components.isWideScreen
+import io.github.shoalapps.cuttlecinema.ui.player.PipPicture
 import io.github.shoalapps.cuttlecinema.ui.player.PlayerSheet
 import io.github.shoalapps.cuttlecinema.ui.player.TorrentNotice
-import io.github.shoalapps.cuttlecinema.ui.player.VideoSurface
 import io.github.shoalapps.cuttlecinema.ui.screens.SourceScreen
 import io.github.shoalapps.cuttlecinema.ui.screens.SourcesScreen
 import io.github.shoalapps.cuttlecinema.ui.screens.CategoryScreen
@@ -208,9 +207,8 @@ fun AppRoot(vm: PlayerModel, inPip: Boolean, addonLink: String?, onLinkTaken: ()
         }
 
         if (vm.sheetVisible && !inPip) PlayerSheet(vm, bottomBarVisible = showBar && !useRail, startInset = if (useRail) 96.dp else 0.dp)
-        TorrentNotice(vm)
+        if (!inPip) TorrentNotice(vm)
 
-        // Picture-in-picture: just the video, on black.
-        if (inPip) Box(Modifier.fillMaxSize().background(Color.Black)) { VideoSurface(vm, Modifier.fillMaxSize()) }
+        if (inPip) PipPicture(vm)
     }
 }

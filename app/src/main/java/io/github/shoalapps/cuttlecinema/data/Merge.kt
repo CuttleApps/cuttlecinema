@@ -9,6 +9,7 @@ object Merge {
         linkedImdb = first.linkedImdb ?: second.linkedImdb,
         poster = first.poster ?: second.poster,
         background = first.background ?: second.background,
+        logo = first.logo ?: second.logo,
         description = first.description ?: second.description,
         releaseInfo = first.releaseInfo ?: second.releaseInfo,
         runtime = first.runtime ?: second.runtime,

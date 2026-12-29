@@ -25,6 +25,8 @@ data class Title(
     val linkedImdb: String? = null,
     val poster: String? = null,
     val background: String? = null,
+    /** Its name as it's drawn on the poster, on nothing. */
+    val logo: String? = null,
     val description: String? = null,
     val releaseInfo: String? = null,
     val runtime: String? = null,

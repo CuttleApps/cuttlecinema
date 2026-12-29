@@ -1,13 +1,12 @@
 package io.github.shoalapps.cuttlecinema
 
 import android.Manifest
-import android.app.PictureInPictureParams
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
-import android.util.Rational
+import android.os.PowerManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -25,13 +24,12 @@ import com.google.common.util.concurrent.ListenableFuture
 import io.github.shoalapps.cuttlecinema.player.PlaybackService
 import io.github.shoalapps.cuttlecinema.ui.AppRoot
 import io.github.shoalapps.cuttlecinema.ui.theme.CinemaTheme
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val player get() = AppGraph.player
+    private val smallWindow by lazy { SmallWindow(this, player) }
     private val inPip = mutableStateOf(false)
     /** From an "Install" button on an add-on's page. */
     private val addonLink = mutableStateOf<String?>(null)
@@ -60,12 +58,8 @@ class MainActivity : ComponentActivity() {
             if (!player.onTv && !info.isInPictureInPictureMode && !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) player.pause()
         }
 
-        // Android 12+: slide into picture-in-picture automatically when leaving part way through.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) lifecycleScope.launch {
-            combine(snapshotFlow { player.isPlaying && !player.onTv }, AppGraph.store.settings) { playing, settings -> playing && settings.autoPip }
-                .distinctUntilChanged()
-                .collect { setPictureInPictureParams(pip().setAutoEnterEnabled(it).setSeamlessResizeEnabled(true).build()) }
-        }
+        smallWindow.listen()
+        lifecycleScope.launch { smallWindow.keepUp() }
 
         setContent {
             val settings by AppGraph.store.settings.collectAsStateWithLifecycle()
@@ -74,8 +68,6 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
-
-    private fun pip() = PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9))
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -88,16 +80,19 @@ class MainActivity : ComponentActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && player.isPlaying && !player.onTv && AppGraph.store.settings.value.autoPip) enterPictureInPictureMode(pip().build())
+        smallWindow.leaving()
     }
 
     override fun onStop() {
         super.onStop()
         player.savePosition()
-        if (!player.onTv && !AppGraph.store.settings.value.backgroundPlay && !isInPictureInPictureMode && !isChangingConfigurations) player.pause()
+        // The little window stops counting as watching once the screen is off.
+        val watching = isInPictureInPictureMode && getSystemService(PowerManager::class.java).isInteractive
+        if (!player.onTv && !AppGraph.store.settings.value.backgroundPlay && !watching && !isChangingConfigurations) player.pause()
     }
 
     override fun onDestroy() {
+        smallWindow.stop()
         controller?.let { MediaController.releaseFuture(it) }
         super.onDestroy()
     }

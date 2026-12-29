@@ -11,6 +11,11 @@ import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -51,12 +56,14 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -69,6 +76,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -79,7 +87,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -538,8 +548,10 @@ private fun FilledSurface(vm: PlayerModel, zoom: () -> Float) {
 
 /** The picture, drawn onto a TextureView so it moves smoothly with the sheet. mpv keeps its shape. */
 @Composable
-fun VideoSurface(vm: PlayerModel, modifier: Modifier = Modifier) {
-    Box(modifier.background(Color.Black).testTag("video-surface"), contentAlignment = Alignment.Center) {
+fun VideoSurface(vm: PlayerModel, modifier: Modifier = Modifier, inPip: Boolean = false) {
+    // The small window grows out of here, so it isn't to be told about itself.
+    val place = if (inPip) Modifier else Modifier.onGloballyPositioned { at -> at.boundsInWindow().let { vm.pictureArea = listOf(it.left, it.top, it.right, it.bottom) } }
+    Box(modifier.then(place).background(Color.Black).clipToBounds().testTag("video-surface"), contentAlignment = Alignment.Center) {
         if (vm.started || vm.preparing) AndroidView(
             factory = { ctx -> FrameLayout(ctx).also { vm.player.attach(it) } },
             onRelease = { vm.player.detach(it) },
@@ -549,8 +561,13 @@ fun VideoSurface(vm: PlayerModel, modifier: Modifier = Modifier) {
         val held = vm.heldFrame
         if (held != null) Image(held, null, Modifier.fillMaxSize())
         // The title's own picture until the film's first one.
-        AnimatedVisibility(!vm.firstFrame && held == null, enter = fadeIn(), exit = fadeOut()) {
-            AsyncImage(vm.artwork, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        AnimatedVisibility(!vm.firstFrame && held == null, enter = fadeIn(), exit = fadeOut(tween(450)) + scaleOut(tween(450), targetScale = 1.06f)) {
+            // It comes slowly closer while you wait.
+            val closer = if (vm.awake) approaching() else null
+            AsyncImage(
+                vm.artwork, null, Modifier.fillMaxSize().graphicsLayer { val s = closer?.value ?: 1f; scaleX = s; scaleY = s },
+                contentScale = ContentScale.Crop,
+            )
         }
         if (vm.onTv) BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
             // The mini player has no room for the TV's name.
@@ -579,6 +596,29 @@ fun VideoSurface(vm: PlayerModel, modifier: Modifier = Modifier) {
                     Text(message, color = Color.White, style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center)
                     FilledTonalButton(onClick = vm::togglePlay, modifier = Modifier.padding(top = 16.dp)) { Text("Try again") }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun approaching(): State<Float> = rememberInfiniteTransition(label = "waiting")
+    .animateFloat(1f, 1.1f, infiniteRepeatable(tween(14_000, easing = LinearEasing), RepeatMode.Reverse), label = "closer")
+
+/** Picture in picture: the video on black, whether it's loading, and how far it is. Android draws the buttons. */
+@Composable
+fun PipPicture(vm: PlayerModel) {
+    Box(Modifier.fillMaxSize().background(Color.Black).testTag("pip")) {
+        VideoSurface(vm, Modifier.fillMaxSize(), inPip = true)
+        AnimatedVisibility(vm.buffering && vm.error == null, enter = fadeIn(tween(250, delayMillis = 300)), exit = fadeOut(), modifier = Modifier.align(Alignment.Center)) {
+            LoadingIndicator(Modifier.size(40.dp), color = Color.White)
+        }
+        if (vm.durationMs > 0) {
+            val gone = (vm.positionMs.toFloat() / vm.durationMs).coerceIn(0f, 1f)
+            val primary = MaterialTheme.colorScheme.primary
+            Canvas(Modifier.fillMaxWidth().height(2.dp).align(Alignment.BottomStart)) {
+                drawRect(Color.White.copy(alpha = 0.25f))
+                drawRect(primary, size = Size(size.width * gone, size.height))
             }
         }
     }
