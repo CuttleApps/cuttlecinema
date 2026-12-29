@@ -128,7 +128,7 @@ private fun About(vm: PlayerModel, title: Title, onWatch: () -> Unit) = Column(M
             Text(if (vm.started) if (episode != null && vm.episodes.size > 1) "Back to $what" else "Back to the film" else if (resume != null) "Carry on $what".trim() else "Play $what".trim(), Modifier.padding(start = 10.dp, end = 6.dp), style = MaterialTheme.typography.titleMedium)
         }
         if (resume != null && !vm.started) {
-            OutlinedButton({ if (episode != null) vm.playEpisode(episode, fromStart = true) else { AppGraph.store.forget(title); vm.playFirst() } }, Modifier.height(52.dp)) {
+            OutlinedButton({ if (episode != null) vm.picked { playEpisode(episode, fromStart = true) } else { AppGraph.store.forget(title); vm.picked { playFirst() } } }, Modifier.height(52.dp)) {
                 Icon(Icons.Rounded.Replay, null, Modifier.size(20.dp))
                 Text("From the start", Modifier.padding(start = 8.dp))
             }
@@ -180,8 +180,8 @@ private fun options(vm: PlayerModel, episode: Episode, watched: Set<String>): Li
     val before = SeenList.before(episode, vm.episodes, vm.today).filter { it.key !in watched }
     val season = SeenList.out(vm.episodes.filter { it.season == episode.season }, vm.today)
     val seasonSeen = season.isNotEmpty() && season.all { it.key in watched }
-    add((if (part) "Carry on" else "Play") to { vm.playEpisode(episode) })
-    if (part) add("Play from the start" to { vm.playEpisode(episode, fromStart = true) })
+    add((if (part) "Carry on" else "Play") to { vm.picked { playEpisode(episode) } })
+    if (part) add("Play from the start" to { vm.picked { playEpisode(episode, fromStart = true) } })
     add("Choose a stream" to { vm.choose(episode) })
     add((if (seen) "Mark as unwatched" else "Mark as watched") to { vm.markWatched(listOf(episode), !seen) })
     if (before.isNotEmpty()) add("Mark all before this as watched" to { vm.markWatched(before, true) })
@@ -197,7 +197,7 @@ private fun EpisodeRow(vm: PlayerModel, e: Episode, watched: Set<String>, place:
     Row(
         Modifier.fillMaxWidth().padding(horizontal = Edge - 12.dp, vertical = 2.dp).clip(RoundedCornerShape(18.dp))
             .background(if (chosen) MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f) else Color.Transparent)
-            .clickable { vm.playEpisode(e) }.pointerHoverIcon(PointerIcon.Hand).padding(12.dp).testTag("episode"),
+            .clickable { vm.picked { playEpisode(e) } }.pointerHoverIcon(PointerIcon.Hand).padding(12.dp).testTag("episode"),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         WatchedPicture(e.thumbnail, e.label, Modifier.width(184.dp).height(103.dp), e.key in watched, place)
@@ -235,7 +235,7 @@ private fun LazyListScope.from(vm: PlayerModel, entry: SourceVersions) {
             if (entry.loading) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
         }
     }
-    itemsIndexed(usable, key = { i, _ -> "v$i$key" }) { _, v -> Stream(v, entry.source.name, v == vm.playing) { if (v.kind == Version.Kind.OPEN) openInBrowser(v.url) else vm.play(v) } }
+    itemsIndexed(usable, key = { i, _ -> "v$i$key" }) { _, v -> Stream(v, entry.source.name, v == vm.playing) { if (v.kind == Version.Kind.OPEN) openInBrowser(v.url) else vm.picked { play(v) } } }
     if (entry.loading) return
     val problem = entry.problem
     if (problem != null) item(key = "p$key") { Note(problem); TextButton({ vm.retry(entry) }, Modifier.padding(horizontal = 12.dp)) { Text("Try again") } }
@@ -263,4 +263,13 @@ private fun Stream(version: Version, from: String, playing: Boolean, onClick: ()
             }
         }
     }
+}
+
+/** What to do when something is picked while another thing is still on in the corner. */
+internal var whenPicked: () -> Unit = {}
+
+/** Plays what someone picked, large. The next episode by itself stays where the last one was. */
+private fun PlayerModel.picked(what: PlayerModel.() -> Unit) {
+    what()
+    if (started) whenPicked()
 }

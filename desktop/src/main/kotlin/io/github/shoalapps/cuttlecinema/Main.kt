@@ -98,6 +98,7 @@ import io.github.shoalapps.cuttlecinema.ui.SourcesPage
 import io.github.shoalapps.cuttlecinema.ui.Theatre
 import io.github.shoalapps.cuttlecinema.ui.TheatreView
 import io.github.shoalapps.cuttlecinema.ui.TitlePage
+import io.github.shoalapps.cuttlecinema.ui.whenPicked
 import java.awt.Dimension
 import java.io.File
 import kotlin.concurrent.thread
@@ -130,6 +131,8 @@ class Cinema(val vm: PlayerModel) {
     var full by mutableStateOf(false)
     var link by mutableStateOf<String?>(null)
     val controls = Theatre(vm)
+
+    init { whenPicked = { theatre = true } }
 
     /** Something is on or about to be. */
     val watching get() = vm.started || vm.playWhenFound
@@ -289,6 +292,9 @@ private fun Follow(cinema: Cinema) {
         if (cinema.watching) { if (!cinema.small) { cinema.page = true; cinema.theatre = true } }
         else { cinema.theatre = false; cinema.full = false; cinema.small = false }
     }
+    // A film that ended leaves the corner. An episode may be followed by the next.
+    val over = vm.started && !cinema.theatre && !vm.buffering && !vm.isPlaying && !vm.playWhenFound && vm.error == null && !vm.player.loaded
+    LaunchedEffect(over, cinema.page) { if (over) { delay(4_000); if (!cinema.page) cinema.close() } }
     LaunchedEffect(vm.awake) { Awake.keep(vm.awake) }
     val torrent = vm.torrentStatus
     LaunchedEffect(torrent) { if (torrent != null) Signals.restore() }

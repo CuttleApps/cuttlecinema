@@ -378,7 +378,8 @@ private fun SeekBar(vm: PlayerModel, modifier: Modifier) {
     var pointed by remember { mutableStateOf<Float?>(null) }
     var held by remember { mutableStateOf<Float?>(null) }
     val length = vm.durationMs
-    val colour = MaterialTheme.colorScheme.primary
+    // Always over a dark film, whatever the theme.
+    val colour = Color(0xFFCFBDFE)
     val at = held ?: if (length > 0) (vm.positionMs.toFloat() / length).coerceIn(0f, 1f) else 0f
     val ahead = if (length > 0) (vm.bufferedMs.toFloat() / length).coerceIn(0f, 1f) else 0f
     Box(modifier.height(28.dp)) {

@@ -1,11 +1,23 @@
 # CuttleCinema
 
-CuttleCinema is an Android app for films and shows from sources you add yourself. It comes with nothing to watch built in.
+CuttleCinema is an app for films and shows from sources you add yourself, for Android and for computers. It comes with nothing to watch built in.
 It's one of the [Cuttle Apps](https://shoalapps.github.io), and shares its layout and Material You style with
 [CuttleTube](https://github.com/ShoalApps/cuttletube).
 
 It's at an early stage, so expect rough edges. Install it with [Cuttle Apps](https://github.com/ShoalApps/cuttleapps), which keeps it
 up to date, or download `CuttleCinema.apk` from the [latest release](../../releases/latest). You need Android 8 or newer.
+
+## On a computer
+
+Get it from the [desktop release](../../releases/tag/desktop-latest):
+
+- **Linux**: `CuttleCinema-linux.AppImage` runs on most systems from 2024 on. Allow it to run as a program in its properties, then
+  open it. There's also a `.deb` for Ubuntu 24.04, Debian 13 and newer, and a `.tar.gz`.
+- **Windows**: `CuttleCinema-windows.msi`. It isn't signed yet, so Windows warns you the first time.
+- **Mac**: `CuttleCinema-mac.dmg`, for Macs with Apple's own processors (M1 and later). It isn't signed yet either.
+
+It does what the phone app does, apart from playing on a TV and syncing with Nuvio while it's closed. Space pauses, the arrows jump
+and change the volume, F fills the screen, and Settings lists the other keys. The film can also go in a small window that stays on top.
 
 ## What it does
 
@@ -44,6 +56,11 @@ You need JDK 17 and the Android SDK.
 - `./gradlew testDebugUnitTest` runs the unit tests on your computer.
 - `./gradlew connectedDebugAndroidTest` uses the app on a phone or emulator, with two small add-ons running on the device.
   One is slow and partly broken on purpose.
+
+The version for computers is in [`desktop`](desktop). Its screens are its own, but everything behind them (`data`, `skip`, `torrent` and
+most of `player`) is the phone app's code, compiled a second time. So that code can only use the few parts of Android that
+[`desktop/src/main/kotlin/android`](desktop/src/main/kotlin/android) stands in for. To run it, install mpv and use JDK 21 with
+`./gradlew :desktop:run`. [`desktop/packaging`](desktop/packaging) puts mpv inside the packages.
 
 Everything that can offer films and shows is a [`Source`](app/src/main/java/io/github/shoalapps/cuttlecinema/data/Source.kt):
 it has categories, search, details and versions. `AddonSource` is the only one so far. Another kind of source needs its own
