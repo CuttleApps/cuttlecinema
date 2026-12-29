@@ -67,6 +67,7 @@ import io.github.shoalapps.cuttlecinema.ui.player.VideoSurface
 import io.github.shoalapps.cuttlecinema.ui.screens.SourceScreen
 import io.github.shoalapps.cuttlecinema.ui.screens.SourcesScreen
 import io.github.shoalapps.cuttlecinema.ui.screens.CategoryScreen
+import io.github.shoalapps.cuttlecinema.ui.screens.LogScreen
 import io.github.shoalapps.cuttlecinema.ui.screens.SearchScreen
 import io.github.shoalapps.cuttlecinema.ui.screens.SettingsScreen
 import io.github.shoalapps.cuttlecinema.ui.screens.ShelvesScreen
@@ -187,7 +188,8 @@ fun AppRoot(vm: PlayerModel, inPip: Boolean, addonLink: String?, onLinkTaken: ()
                         composable("sources") { SourcesScreen(addonLink, onLinkTaken, onSource = { nav.navigate("source/${Uri.encode(it.key)}") }) }
                         composable("source/{key}") { e -> SourceScreen(e.arguments?.getString("key").orEmpty(), onBack = { nav.popBackStack() }) }
                         composable("search") { SearchScreen(onBack = { nav.popBackStack() }, onTitle = { openTitle(it, null) }) }
-                        composable("settings") { SettingsScreen(onBack = { nav.popBackStack() }) }
+                        composable("settings") { SettingsScreen(onBack = { nav.popBackStack() }, onLog = { nav.navigate("log") }) }
+                        composable("log") { LogScreen(onBack = { nav.popBackStack() }) }
                         composable("category/{key}") { e ->
                             val row = AppGraph.catalogues.row(e.arguments?.getString("key").orEmpty())
                             // Its source was removed, or the category hidden.

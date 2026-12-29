@@ -47,6 +47,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -80,7 +83,9 @@ internal fun WatchDetails(vm: PlayerModel, modifier: Modifier, includeChoices: B
         return
     }
     val navPad = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    LazyColumn(modifier.fillMaxWidth().testTag("details"), contentPadding = PaddingValues(bottom = 24.dp + navPad)) {
+    val state = rememberLazyListState()
+    val onEpisode = toStreams(state, 3)
+    LazyColumn(modifier.fillMaxWidth().testTag("details"), state, contentPadding = PaddingValues(bottom = 24.dp + navPad)) {
         item(key = "head") {
             Column(Modifier.fillMaxWidth().clickable { showDescription = true }.padding(12.dp)) {
                 Text(
@@ -98,7 +103,7 @@ internal fun WatchDetails(vm: PlayerModel, modifier: Modifier, includeChoices: B
             }
         }
         item(key = "description") { DescriptionTeaser(vm, title) { showDescription = true } }
-        if (includeChoices) choices(vm)
+        if (includeChoices) choices(vm, onEpisode)
     }
 }
 
@@ -106,7 +111,16 @@ internal fun WatchDetails(vm: PlayerModel, modifier: Modifier, includeChoices: B
 @Composable
 internal fun ChoicesPane(vm: PlayerModel, modifier: Modifier) {
     val navPad = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    LazyColumn(modifier, contentPadding = PaddingValues(end = 8.dp, bottom = 24.dp + navPad)) { choices(vm) }
+    val state = rememberLazyListState()
+    val onEpisode = toStreams(state, 1)
+    LazyColumn(modifier, state, contentPadding = PaddingValues(end = 8.dp, bottom = 24.dp + navPad)) { choices(vm, onEpisode) }
+}
+
+/** Brings the streams, at [index], up into view: they start below the episodes, where a tap on one seemed to do nothing. */
+@Composable
+private fun toStreams(state: LazyListState, index: Int): () -> Unit {
+    val scope = rememberCoroutineScope()
+    return { scope.launch { state.animateScrollToItem(index) } }
 }
 
 /** The first lines of the description, on a card like CuttleTube's comments. */
@@ -173,8 +187,8 @@ private fun Facts(label: String, values: List<String>) {
     }
 }
 
-private fun LazyListScope.choices(vm: PlayerModel) {
-    if (vm.episodes.size > 1) item(key = "episodes") { Episodes(vm) }
+private fun LazyListScope.choices(vm: PlayerModel, onEpisode: () -> Unit) {
+    if (vm.episodes.size > 1) item(key = "episodes") { Episodes(vm, onEpisode) }
     // A slow source doesn't hide what the others have already said.
     if (vm.loadingPage && vm.versions.isEmpty()) {
         item(key = "loading-page") { LoadingRow() }
@@ -185,9 +199,9 @@ private fun LazyListScope.choices(vm: PlayerModel) {
         return
     }
     item(key = "versions-head") {
-        Text("Versions", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp))
+        Text(vm.episode?.label?.ifEmpty { null }?.let { "Streams for $it" } ?: "Streams", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp))
     }
-    if (vm.versions.isEmpty()) item(key = "no-versions") { Note("None of your sources have this to watch.") }
+    if (vm.versions.isEmpty()) item(key = "no-versions") { Note(vm.noStreams) }
     vm.versions.forEach { entry -> sourceVersions(vm, entry) }
 }
 
@@ -207,9 +221,16 @@ private fun LazyListScope.sourceVersions(vm: PlayerModel, entry: SourceVersions)
     if (entry.problem != null) item(key = "p$key") {
         Note(entry.problem)
         TextButton(onClick = { vm.retry(entry) }, modifier = Modifier.padding(horizontal = 4.dp)) { Text("Try again") }
-    } else if (entry.versions.isEmpty()) item(key = "n$key") { Note("Doesn't have this.") }
+    } else if (entry.versions.isEmpty()) item(key = "n$key") { Note("Has no streams for this.") }
     if (unsupported > 0) item(key = "u$key") {
-        Note(if (unsupported == 1) "1 torrent, or another kind Cuttle Cinema can't play." else "$unsupported torrents, or other kinds Cuttle Cinema can't play.")
+        val torrents = entry.versions.count { it.kind == Version.Kind.UNSUPPORTED && it.torrent }
+        val others = unsupported - torrents
+        val what = listOfNotNull(
+            if (torrents == 1) "1 torrent" else if (torrents > 1) "$torrents torrents" else null,
+            if (others == 1) "1 of another kind" else if (others > 1) "$others of other kinds" else null,
+        ).joinToString(" and ")
+        // Said outright when it's all there is, or the source looks broken.
+        Note(if (usable.isEmpty()) "This source works, but it only sent $what, which CuttleCinema can't play." else "Also $what, which CuttleCinema can't play.")
     }
 }
 
@@ -249,7 +270,7 @@ private fun VersionRow(version: Version, from: String, playing: Boolean, onPlay:
 
 /** A row of episodes, a season at a time. */
 @Composable
-private fun Episodes(vm: PlayerModel) {
+private fun Episodes(vm: PlayerModel, onChosen: () -> Unit) {
     val seasons = remember(vm.episodes) { vm.episodes.map { it.season }.distinct() }
     var season by remember(vm.title?.key, vm.episode?.season) { mutableStateOf(vm.episode?.season ?: seasons.firstOrNull()) }
     val shown = remember(vm.episodes, season) { vm.episodes.filter { it.season == season } }
@@ -259,12 +280,16 @@ private fun Episodes(vm: PlayerModel) {
         state.scrollToItem(at.coerceAtLeast(0))
     }
     Column {
-        Text("Episodes", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp))
+        if (seasons.size > 1) Text("Seasons", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp))
         if (seasons.size > 1) LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(seasons) { s ->
                 FilterChip(season == s, { season = s }, { Text(if (s == null) "Other" else if (s == 0) "Specials" else "Season $s") })
             }
         }
+        Text(
+            if (season == null) "Episodes" else if (season == 0) "Specials" else "Season $season episodes",
+            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp),
+        )
         LazyRow(state = state, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(shown, key = { it.key }) { e ->
                 val chosen = e.key == vm.episode?.key
@@ -274,7 +299,7 @@ private fun Episodes(vm: PlayerModel) {
                         .width(176.dp)
                         .clip(RoundedCornerShape(16.dp))
                         .background(if (chosen) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
-                        .clickable { vm.choose(e) }
+                        .clickable { vm.choose(e); onChosen() }
                         .padding(6.dp)
                         .testTag("episode"),
                 ) {

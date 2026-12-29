@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Cuttle Cinema: CuttleTube's cuttlefish on a cinema ticket. -->
+<!-- CuttleCinema: CuttleTube's cuttlefish on a cinema ticket. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
     <path android:fillColor="@color/icon_shape" android:fillType="evenOdd" android:pathData="M35,30L73,30Q85,30 85,42L85,47A7,7 0 0 0 85,61L85,66Q85,78 73,78L35,78Q23,78 23,66L23,61A7,7 0 0 0 23,47L23,42Q23,30 35,30Z"/>

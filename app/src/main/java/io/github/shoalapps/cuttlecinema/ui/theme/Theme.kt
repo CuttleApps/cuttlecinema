@@ -21,7 +21,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 import io.github.shoalapps.cuttlecinema.data.Settings
 
-// Fallback palette: Cuttle Cinema's colour, generated with Material's colour utilities.
+// Fallback palette: CuttleCinema's colour, generated with Material's colour utilities.
 // Used on Android 11 and below, or with dynamic colour turned off.
 private val Light = lightColorScheme(
     primary = Color(0xFF65558F), onPrimary = Color(0xFFFFFFFF),

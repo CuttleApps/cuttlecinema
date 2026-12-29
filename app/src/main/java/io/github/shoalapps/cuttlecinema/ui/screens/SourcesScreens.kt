@@ -101,7 +101,7 @@ fun SourcesScreen(link: String?, onLinkTaken: () -> Unit, onSource: (Source) -> 
         if (base == null) { problem = "That isn't a link. It should look like https://example.com/manifest.json"; return }
         checking = true
         scope.launch {
-            try { found = AddonSource.fetch(base, AppGraph.client) }
+            try { found = AddonSource.fetch(base, AppGraph.client, AppGraph.log) }
             catch (e: SourceException) { problem = e.message }
             finally { checking = false }
         }
@@ -201,7 +201,7 @@ fun SourcesScreen(link: String?, onLinkTaken: () -> Unit, onSource: (Source) -> 
                 }
             },
             confirmButton = {
-                if (addon.manifest.needsSetup) Button(onClick = { found = null; openExternal(context, "${addon.key}/configure") }) { Text("Set up") }
+                if (addon.manifest.needsSetup) Button(onClick = { found = null; openExternal(context, AddonLink.at(addon.key, "configure")) }) { Text("Set up") }
                 else Button(onClick = { store.saveAddon(addon.key, manifest); found = null; typed = "" }, modifier = Modifier.testTag("addon-confirm")) { Text(if (known) "Update" else "Add") }
             },
             dismissButton = { TextButton(onClick = { found = null }) { Text("Cancel") } },
@@ -248,13 +248,13 @@ fun SourceScreen(key: String, onBack: () -> Unit) {
                         SettingsLink("Check for changes", source.manifest.version.ifEmpty { null }?.let { v -> "Version $v" }, it, trailingArrow = false) {
                             scope.launch {
                                 try {
-                                    store.saveAddon(key, AddonSource.fetch(key, AppGraph.client).second)
+                                    store.saveAddon(key, AddonSource.fetch(key, AppGraph.client, AppGraph.log).second)
                                     toast(context, "${source.name} is up to date")
                                 } catch (e: SourceException) { toast(context, e.message.orEmpty()) }
                             }
                         }
                     }
-                    if (source.manifest.configurable) row { SettingsLink("Set up", "Opens its own page in your browser", it) { openExternal(context, "$key/configure") } }
+                    if (source.manifest.configurable) row { SettingsLink("Set up", "Opens its own page in your browser", it) { openExternal(context, AddonLink.at(key, "configure")) } }
                 }
                 row { SettingsLink("Remove", null, it, trailingArrow = false) { removing = true } }
             }

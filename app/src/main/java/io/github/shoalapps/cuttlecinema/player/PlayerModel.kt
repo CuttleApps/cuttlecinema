@@ -8,8 +8,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import io.github.shoalapps.cuttlecinema.data.SourceException
 import io.github.shoalapps.cuttlecinema.data.Episode
+import io.github.shoalapps.cuttlecinema.data.ErrorLog
+import io.github.shoalapps.cuttlecinema.data.Fault
 import io.github.shoalapps.cuttlecinema.data.Merge
 import io.github.shoalapps.cuttlecinema.data.Source
+import io.github.shoalapps.cuttlecinema.data.Step
 import io.github.shoalapps.cuttlecinema.data.Store
 import io.github.shoalapps.cuttlecinema.data.SubtitleLink
 import io.github.shoalapps.cuttlecinema.data.Title
@@ -23,7 +26,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /** What's open in the player sheet: the title, its episodes and versions, and the playback itself. */
-class PlayerModel(context: Context, private val scope: CoroutineScope, private val store: Store) : MpvEngine.Events {
+class PlayerModel(context: Context, private val scope: CoroutineScope, private val store: Store, private val log: ErrorLog) : MpvEngine.Events {
     // ---------------- The sheet, as in CuttleTube ----------------
     /** 0 is the mini player, 1 is the open page. */
     val expand = Animatable(0f)
@@ -194,8 +197,14 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
                 playIfWaiting()
             }
         }
+        if (versions.isEmpty() && !loadingPage) log.failed(null, Step.VERSIONS, title.type, Fault.NO_ADDON)
         playIfWaiting()
     }
+
+    /** Why nothing was asked for streams. */
+    val noStreams get() =
+        if (store.sources.value.none { it.source.hasStreams }) "None of your add-ons give streams. They only have lists, descriptions or subtitles, so add one that gives streams too."
+        else "None of your add-ons that give streams cover this one."
 
     fun retry(entry: SourceVersions) {
         versions = versions.filterNot { it.source.key == entry.source.key }
@@ -296,6 +305,11 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
         sheetVisible = false
         title = null
         scope.launch { expand.snapTo(0f) }
+    }
+
+    override fun onFailed(code: Int) {
+        val from = versions.firstOrNull { s -> s.versions.any { it == playing } }
+        log.failed(from?.source?.key, Step.PLAYING, title?.type, Fault.PLAYER, code)
     }
 
     override fun onChanged() = onSessionChange()

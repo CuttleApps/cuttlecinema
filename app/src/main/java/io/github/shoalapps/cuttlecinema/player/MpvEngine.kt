@@ -36,6 +36,8 @@ class MpvEngine(private val context: Context, private val events: Events) : MPVL
         /** Something the lock screen and notification show has changed. */
         fun onChanged()
         fun onEnded()
+        /** [code] is mpv's own number for what went wrong. */
+        fun onFailed(code: Int)
     }
 
     var paused by mutableStateOf(true); private set
@@ -311,12 +313,12 @@ class MpvEngine(private val context: Context, private val events: Events) : MPVL
             paused = true
             leaveFocus()
             if (!ended) this.error = when (error) {
-                MPVLib.MpvError.MPV_ERROR_UNKNOWN_FORMAT, MPVLib.MpvError.MPV_ERROR_NOTHING_TO_PLAY -> "This version isn't a video. Try another one."
+                MPVLib.MpvError.MPV_ERROR_UNKNOWN_FORMAT, MPVLib.MpvError.MPV_ERROR_NOTHING_TO_PLAY -> "This stream isn't a video. Try another one."
                 MPVLib.MpvError.MPV_ERROR_AO_INIT_FAILED, MPVLib.MpvError.MPV_ERROR_VO_INIT_FAILED -> "The player couldn't start on this phone."
-                else -> "This version didn't open. It may be offline or have expired."
+                else -> "This stream didn't open. It may be offline or have expired."
             }
             changed()
-            if (ended) events.onEnded()
+            if (ended) events.onEnded() else events.onFailed(error)
         }
     }
 

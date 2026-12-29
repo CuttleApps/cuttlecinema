@@ -16,6 +16,10 @@ interface Source {
     val place: String
     /** What it's for, in a sentence. */
     val summary: String
+    /** The same for the error log, so only in the app's own words. */
+    val abilities: List<String>
+    /** Has streams for something, though maybe not for everything. */
+    val hasStreams: Boolean
     /** What it has to browse. Each one is a row on Home. */
     val categories: List<Category>
     val canSearch: Boolean
@@ -41,7 +45,7 @@ interface Source {
 }
 
 /** Something wrong with a source, in words for the person adding or using it. */
-class SourceException(message: String) : Exception(message)
+class SourceException(message: String, val fault: Fault, val code: Int? = null) : Exception(message)
 
 data class Category(
     val id: String,
@@ -51,6 +55,8 @@ data class Category(
     val genres: List<String> = emptyList(),
     /** Has more pages after the first. */
     val paged: Boolean = false,
+    /** Has no list of everything, so it starts on the first of its [genres]. */
+    val needsGenre: Boolean = false,
 ) {
     val key get() = "$type|$id"
 }
