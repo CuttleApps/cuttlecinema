@@ -77,6 +77,8 @@ class WatchTest {
     /** What the app sent to be kept, in order. */
     private val sent = java.util.concurrent.CopyOnWriteArrayList<Pair<String, String>>()
 
+    private val asked = java.util.concurrent.CopyOnWriteArrayList<String>()
+
     @Before fun start() {
         val answers = mapOf(
             "/alpha/manifest.json" to """{"id":"alpha","name":"Alpha","version":"1.0.0","description":"A test add-on","types":["movie","series"],"idPrefixes":["tt"],"resources":["catalog","meta","stream"],
@@ -91,7 +93,7 @@ class WatchTest {
             "/alpha/meta/movie/tt1.json" to """{"meta":{"id":"tt1","type":"movie","name":"The Long Tide","releaseInfo":"1968","runtime":"97 min","imdbRating":"7.9","description":"A lighthouse keeper counts the ships that never arrive.","genres":["Drama","Mystery"],"cast":["Ann Other"],"director":["A. N. Example"]}}""",
             "/alpha/meta/series/tt0000009.json" to """{"meta":{"id":"tt0000009","type":"series","name":"Harbour Lights","description":"Night shifts on the quay.","videos":[{"id":"tt0000009:1:1","season":1,"episode":1,"title":"Moorings"},{"id":"tt0000009:1:2","season":1,"episode":2,"title":"Slack Tide"}]}}""",
             "/alpha/stream/movie/tt1.json" to """{"streams":[{"name":"360p","description":"HEVC 10-bit, Dolby Digital Plus 5.1","url":"${server.url("/film.mkv")}"},{"name":"Torrent","infoHash":"00"}]}""",
-            "/alpha/stream/series/tt0000009%3A1%3A2.json" to """{"streams":[{"name":"Episode two","url":"${server.url("/film.mkv")}"}]}""",
+            "/alpha/stream/series/tt0000009%3A1%3A2.json" to """{"streams":[{"name":"Episode two","url":"${server.url("/film.mkv?two")}"}]}""",
             "/alpha/stream/series/tt0000009%3A1%3A1.json" to """{"streams":[{"name":"Episode one","url":"${server.url("/film.mkv")}"}]}""",
             "/skips/segments?imdb_id=tt0000009&season=1&episode=1" to """{"intro":{"start_ms":1000,"end_ms":20000},"recap":null,"outro":{"start_ms":25000,"end_ms":40000}}""",
             "/alpha/meta/movie/tt2.json" to """{"meta":{"id":"tt2","type":"movie","name":"Low Water","description":"Only shared as a torrent."}}""",
@@ -117,9 +119,10 @@ class WatchTest {
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val path = request.path.orEmpty()
+                asked += path
                 if (request.method == "POST") sent += path to request.body.clone().readUtf8()
                 return when {
-                    path == "/film.mkv" -> video(request)
+                    path.startsWith("/film.mkv") -> video(request)
                     path.startsWith("/episode") -> video(request, instrumentation.context.assets.open(path.drop(1)).readBytes())
                     silent -> MockResponse().setResponseCode(503)
                     // Only for whoever is signed in, so the player has to say so too.
@@ -565,6 +568,9 @@ class WatchTest {
         compose.waitUntil(30_000) { player.firstFrame && player.positionMs >= 1_000 }
         // Long enough for the next one to be looked for before this one ends.
         compose.waitUntil(20_000) { player.positionMs >= 12_000 }
+        // Its start is fetched while this one still plays.
+        assertTrue("asked for: $asked", runCatching { compose.waitUntil(15_000) { "/film.mkv?two" in asked } }.isSuccess)
+        assertEquals(1, player.episode?.number)
         instrumentation.runOnMainSync { player.seekTo(37_000) }
         compose.waitUntil(30_000) { player.episode?.number == 2 && player.playing?.name == "Episode two" && player.firstFrame && player.positionMs in 1_000..20_000 }
         assertEquals(null, player.error)
@@ -672,10 +678,11 @@ class WatchTest {
         compose.onNodeWithText("Harbour Lights").performClick()
         waitFor("Slack Tide")
         compose.onNodeWithText("Slack Tide").performClick()
-        waitFor("Episode two")
-        // The tap brings the streams up to where they can be seen.
+        // The tap plays it, and the screen stays on from then, not only once there's a picture.
+        fun awake(view: android.view.View): Boolean = view.keepScreenOn || (view is android.view.ViewGroup && (0 until view.childCount).any { awake(view.getChildAt(it)) })
         compose.waitForIdle()
-        compose.onNodeWithText("Episode two").assertIsDisplayed()
+        assertTrue("The screen can turn off", player.awake && awake(compose.activity.window.decorView))
+        compose.waitUntil(30_000) { player.playing?.name == "Episode two" && player.firstFrame && player.isPlaying }
         waitFor("Streams for S1 E2")
         shot("10-show")
         instrumentation.runOnMainSync { player.close() }

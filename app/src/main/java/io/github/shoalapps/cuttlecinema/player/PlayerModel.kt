@@ -2,6 +2,7 @@ package io.github.shoalapps.cuttlecinema.player
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.os.SystemClock
 import androidx.compose.animation.core.Animatable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -44,6 +45,7 @@ import io.github.shoalapps.cuttlecinema.skip.SoundSource
 import io.github.shoalapps.cuttlecinema.torrent.TorrentEngine
 import io.github.shoalapps.cuttlecinema.data.WatchList
 import io.github.shoalapps.cuttlecinema.data.WatchSync
+import java.io.File
 import java.time.LocalDate
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -55,9 +57,13 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.OkHttpClient
 
 /** What's open in the player sheet: the title, its episodes and versions, and the playback itself. */
-class PlayerModel(context: Context, private val scope: CoroutineScope, private val store: Store, private val log: ErrorLog, private val skipTimes: SkipTimes, sounds: SoundRecords, private val sync: WatchSync, private val kept: Kept, startTorrents: () -> TorrentEngine) : MpvEngine.Events {
+class PlayerModel(
+    context: Context, private val scope: CoroutineScope, private val store: Store, private val log: ErrorLog, private val skipTimes: SkipTimes, sounds: SoundRecords,
+    private val sync: WatchSync, private val kept: Kept, private val http: OkHttpClient, startTorrents: () -> TorrentEngine,
+) : MpvEngine.Events {
     // ---------------- The sheet, as in CuttleTube ----------------
     /** 0 is the mini player, 1 is the open page. */
     val expand = Animatable(0f)
@@ -95,6 +101,10 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
     private var subtitleJob: Job? = null
     private var saver: Job? = null
 
+    /** What's playing, and the start of what's next. */
+    private val films by lazy { FilmCache(http, File(app.cacheDir, "films")) }
+    private val subtitleDir = File(context.cacheDir, "subtitles")
+
     private var engine: MpvEngine? by mutableStateOf(null)
     private val app = context
     /** Started when first needed: it's a lot to load for someone who's only browsing. */
@@ -123,6 +133,8 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
     val tracks get() = shown?.tracks.orEmpty()
     val paused get() = if (onTv) !Casting.remote.playing && !Casting.remote.waiting else shown?.paused ?: true
     val opening get() = findingTorrent || starting || shown?.opening == true
+    /** Something plays on this phone or is about to, so the screen stays on. */
+    val awake get() = !onTv && error == null && (isPlaying || playWhenFound || findingTorrent || starting || (shown?.opening == true && !paused))
 
     // ---------------- On a TV ----------------
     /** What's playing, as the TV knows it. New every time something is played. */
@@ -151,7 +163,7 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
     private fun toTv(key: Any) {
         if (Casting.key === key) return
         val title = title ?: return
-        val (url, headers) = engine?.source ?: return
+        val (url, headers) = sent ?: engine?.source ?: return
         val at = positionMs
         engine?.pause()
         val type = TvFormat.of(engine?.format)
@@ -202,6 +214,8 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
 
     private fun playTorrent(version: Version, at: Long) {
         engine?.stop()
+        sent = null
+        films.close()
         if (wrongNetwork()) {
             torrentProblem = "Torrents wait for Wi-Fi. You can allow mobile data in Settings."
             return
@@ -245,23 +259,48 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
 
     // ---------------- Getting the next episode ready ----------------
     /** What the sources have for the next episode, and the one of those to play. */
-    private class Next(val key: String, val versions: List<SourceVersions>, val pick: Version)
+    private class Next(val key: String, val versions: List<SourceVersions>, val pick: Version) {
+        private val found = SystemClock.elapsedRealtime()
+        /** Some addresses only work for a few hours. */
+        val fresh get() = SystemClock.elapsedRealtime() - found < FRESH_MS
+        var fetching = false
+    }
     private var next: Next? = null
     private var nextFor: String? = null
     private var nextJob: Job? = null
     /** Picked ahead of time, and played as soon as its episode is opened. */
     private var picked: Version? = null
+    /** What was watched of the episode before, and the source it came from. The next should be the same kind. */
+    private var like: Version? = null
+    private var likeSource: String? = null
+    private var likeJob: Job? = null
+    /** That source has taken too long to answer, so anything will do. */
+    private var likeOver = false
 
-    /** Called every so often while something plays. Near the end, it finds the next episode and saves its start. */
+    /**
+     * Called every so often while something plays. Finds the next episode, and fetches its start once this one has
+     * enough saved ahead, so that it's there whenever you go on. On mobile data, and for a torrent, that waits until near the end.
+     */
     private fun getNextReady() {
         val title = title ?: return
         val now = playing ?: return
         val episode = nextEpisode ?: return
-        if (durationMs <= 0 || durationMs - positionMs > READY_MS || nextFor == episode.key || !store.settings.value.autoplayNext) return
+        if (durationMs <= 0) return
+        val nearEnd = durationMs - positionMs <= READY_MS
+        val metered = network.isActiveNetworkMetered
+        if (!nearEnd && (metered || !this.now.spare)) return
+        if (metered && !store.settings.value.autoplayNext) return
+        val known = next
+        if (nextFor == episode.key && (known == null || known.fresh)) {
+            if (known != null && !known.fetching) fetchNext(known, nearEnd)
+            return
+        }
         nextFor = episode.key
-        val from = versions.firstOrNull { s -> s.versions.any { it == now } }?.source?.key
-        val sources = store.sources.value.map { it.source }
+        next = null
+        nextJob?.cancel()
         nextJob = scope.launch {
+            val sources = store.sources.value.map { it.source }
+            val from = versions.firstOrNull { s -> s.versions.any { it == now } }?.source?.key
             val about = about(title, episode, sources)
             val found = sources.mapNotNull { source ->
                 val ask = source.versionsKey(about, episode)
@@ -272,8 +311,20 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
             fun playable(s: SourceVersions) = s.versions.filter { it.kind == Version.Kind.PLAY && usable(it) }
             // The same add-on first: another's could be another cut or language.
             val pick = Alike.pick(now, found.filter { it.source.key == from }.flatMap(::playable)) ?: Alike.pick(now, found.flatMap(::playable)) ?: return@launch
-            next = Next(episode.key, found, pick)
-            if (pick.torrent && now.torrent && !wrongNetwork()) torrents.prepare(pick.url, pick.fileIndex, pick.filename)
+            next = Next(episode.key, found, pick).also { fetchNext(it, nearEnd) }
+        }
+    }
+
+    private fun fetchNext(next: Next, nearEnd: Boolean) {
+        val pick = next.pick
+        if (pick.torrent) {
+            if (!nearEnd || playing?.torrent != true || wrongNetwork() || !store.settings.value.autoplayNext) return
+            next.fetching = true
+            nextJob = scope.launch { torrents.prepare(pick.url, pick.fileIndex, pick.filename) }
+        } else if (pick.own == null) {
+            // A media server gives the address out when something starts, so there's nothing to fetch before.
+            next.fetching = true
+            nextJob = scope.launch { films.getReady(pick.url, pick.headers, START_BYTES) }
         }
     }
 
@@ -317,7 +368,7 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
         if (playing != null) return
         preparing = true
         // On a phone it can't run on, playing it says so.
-        runCatching { player.prepare(pick.url, pick.headers, resume?.positionMs ?: 0, wishes()) }.onFailure { preparing = false; return }
+        runCatching { player.prepare(films.play(pick.url, pick.headers), pick.headers, resume?.positionMs ?: 0, wishes()) }.onFailure { preparing = false; return }
         soundPicked = false
         subtitlesPicked = false
         withTimeoutOrNull(KEEP_READY_SECONDS * 1_000L) { pickLikeLastTime(); awaitCancellation() }
@@ -327,6 +378,7 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
     private fun dropPrepared() {
         if (!preparing) return
         engine?.stop()
+        films.close()
         preparing = false
     }
 
@@ -547,7 +599,8 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
 
     fun choose(next: Episode) {
         if (next.key == episodeKey) return
-        val ready = this.next?.takeIf { it.key == next.key }
+        val ready = this.next?.takeIf { it.key == next.key && it.fresh }
+        playing?.let { now -> like = now; likeSource = versions.firstOrNull { s -> s.versions.any { it == now } }?.source?.key }
         // The torrent engine keeps what it has of the next one if that's opened before it's told to stop.
         stopPlayback(keepTorrent = ready?.pick?.torrent == true)
         clearVersions()
@@ -625,6 +678,8 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
         clearVersions()
         episodes = emptyList()
         episodeKey = null
+        like = null
+        likeSource = null
     }
 
     /**
@@ -698,6 +753,11 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
     private fun firstPlayable(): Version? {
         val all = versions.flatMap { s -> s.versions.filter { it.kind == Version.Kind.PLAY && usable(it) } }
         picked?.let { if (it in all) return it }
+        like?.let { like ->
+            val source = versions.firstOrNull { it.source.key == likeSource }
+            if (source?.loading == true && !likeOver) return null
+            Alike.pick(like, all.filter { it in source?.versions.orEmpty() })?.let { return it }
+        }
         return all.firstOrNull { !it.torrent } ?: all.firstOrNull()?.takeIf { !loadingVersions && !loadingPage }
     }
 
@@ -708,7 +768,13 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
     }
 
     /** The big play button: the first version there is, or the first to arrive. */
-    fun playFirst() { playWhenFound = true; playIfWaiting() }
+    fun playFirst() {
+        playWhenFound = true
+        likeOver = false
+        likeJob?.cancel()
+        if (like != null) likeJob = scope.launch { delay(LIKE_MS); likeOver = true; playIfWaiting() }
+        playIfWaiting()
+    }
 
     fun play(next: Version) {
         if (next.kind != Version.Kind.PLAY || !usable(next)) return
@@ -737,11 +803,12 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
         when {
             next.torrent -> playTorrent(next, at)
             next.own != null -> playOwn(next, at)
-            else -> player.play(next.url, next.headers, at, wishes(), start = !Casting.on)
+            else -> playWeb(next.url, next.headers, at)
         }
         // Only now, or it would still see the last one.
         watchSkips()
         subtitleJob?.cancel()
+        loadJob?.cancel()
         soundPicked = false
         subtitlesPicked = false
         subtitleJob = scope.launch {
@@ -759,6 +826,14 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
         }
     }
 
+    /** Where what's open really comes from, when the player gets it from [films]. */
+    private var sent: Pair<String, Map<String, String>>? = null
+
+    private fun playWeb(url: String, headers: Map<String, String>, at: Long) {
+        sent = url to headers
+        player.play(films.play(url, headers), headers, at, wishes(), start = !Casting.on)
+    }
+
     private var startJob: Job? = null
     /** Letting a media server know, before there's anything to give the player. */
     private var starting by mutableStateOf(false)
@@ -771,7 +846,7 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
             // It may still play when the server can't say more about it. If not, the player says so.
             val link = try { source?.start(version) } catch (e: SourceException) { null }
             starting = false
-            player.play(link ?: version.url, version.headers, at, wishes(), start = !Casting.on)
+            playWeb(link ?: version.url, version.headers, at)
         }
     }
 
@@ -823,6 +898,7 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
     }
     fun selectSubtitles(track: Track?) {
         subtitlesPicked = true
+        loadJob?.cancel()
         player.selectSubtitles(track?.id)
         title?.let { t -> store.choose(t) { it.copy(subtitles = track?.let(Tracks::pick), noSubtitles = track == null) } }
     }
@@ -831,7 +907,16 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
         load(link)
         title?.let { t -> store.choose(t) { it.copy(subtitles = TrackPick(Languages.code(link.lang), fromSource = true), noSubtitles = false) } }
     }
-    private fun load(link: SubtitleLink) = player.addSubtitles(link.url, Tracks.languageName(link.lang), link.lang)
+    private var loadJob: Job? = null
+    /** Fetched before the player hears of it, which would otherwise hold everything up while it waits. */
+    private fun load(link: SubtitleLink) {
+        val version = playing ?: return
+        loadJob?.cancel()
+        loadJob = scope.launch {
+            val file = SubtitleFiles.fetch(http, link.url, version, subtitleDir) ?: return@launch
+            if (playing === version) player.addSubtitles(file.path, Tracks.languageName(link.lang), link.lang)
+        }
+    }
 
     private fun wishes() = store.settings.value.let {
         Tracks.wishes(title?.let(store::choice), listOf(it.soundLanguage, it.soundSecond), listOf(it.subtitleLanguage, it.subtitleSecond), it.subtitles)
@@ -913,6 +998,8 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
         clearSkips()
         playing = null
         engine?.stop()
+        sent = null
+        films.close()
         preparing = false
         onSessionChange()
     }
@@ -964,6 +1051,14 @@ private const val EARLY_MS = 1_000L
 
 /** How much has to be saved ahead before anything else may use the connection. */
 private const val SPARE_MS = 15_000L
+
+/** How much of the next episode is fetched ahead of time: about half a minute of a good copy. */
+private const val START_BYTES = 24L * 1024 * 1024
+
+private const val FRESH_MS = 2 * 60 * 60_000L
+
+/** How long the source of the last episode may take before another's is played. */
+private const val LIKE_MS = 5_000L
 
 /** How long there's a way back to what was skipped. */
 private const val BACK_MS = 8_000L
