@@ -153,7 +153,8 @@ class TorrentEngine(private val dir: File, memory: File, private val settings: (
         session.resume()
         val folder = File(dir, UUID.randomUUID().toString()).apply { mkdirs() }
         val known = memory.recall(hash)
-        if (known != null) session.download(known.info, folder, null, null, known.people, TorrentFlags.SEQUENTIAL_DOWNLOAD)
+        val link = AddTorrentParams.parseMagnetUri(magnet)
+        if (known != null) session.download(known.info, folder, null, null, known.people + link.peers(), TorrentFlags.SEQUENTIAL_DOWNLOAD)
         else session.download(magnet, folder, TorrentFlags.SEQUENTIAL_DOWNLOAD)
         var handle: TorrentHandle? = null
         try {
@@ -162,7 +163,7 @@ class TorrentEngine(private val dir: File, memory: File, private val settings: (
                     handle = it
                     finding = it
                     // What's remembered is only what's in it. Where to ask comes with the link, and can change.
-                    if (known != null) AddTorrentParams.parseMagnetUri(magnet).trackers.forEach { t -> it.addTracker(AnnounceEntry(t)) }
+                    if (known != null) link.trackers.forEach { t -> it.addTracker(AnnounceEntry(t)) }
                 }
                 if (found?.status()?.hasMetadata() == true) {
                     val info = found.torrentFile()

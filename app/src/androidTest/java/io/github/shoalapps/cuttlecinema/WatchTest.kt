@@ -356,6 +356,9 @@ class WatchTest {
         android.util.Log.i("WatchTest", "Ready stream started in ${System.currentTimeMillis() - pressed} ms")
         compose.waitUntil(10_000) { player.positionMs >= film.positionMs + 1_000 }
         waitForPicture("a stream opened early")
+        // There isn't enough film left for all of these.
+        instrumentation.runOnMainSync { player.seekTo(1_000) }
+        compose.waitUntil(10_000) { player.positionMs in 1_000..10_000 && !player.buffering }
         changeSizes("A stream opened early")
         instrumentation.runOnMainSync { player.close() }
 

@@ -35,9 +35,9 @@ internal class TorrentMemory(private val dir: File) {
         }
     }
 
-    /** [addresses] are "1.2.3.4:5678". With nobody there, the last ones stay, as they may be back. */
+    /** [addresses] are "tcp://1.2.3.4:5678". With nobody there, the last ones stay, as they may be back. */
     fun met(hash: String, addresses: List<String>) {
-        if (addresses.isNotEmpty() && contents(hash).isFile) runCatching { write(people(hash), addresses.take(PEOPLE).joinToString("\n").toByteArray()) }
+        if (addresses.isNotEmpty() && contents(hash).isFile) runCatching { write(people(hash), addresses.map { it.substringAfter("://") }.distinct().take(PEOPLE).joinToString("\n").toByteArray()) }
     }
 
     fun network(): ByteArray? = runCatching { network.takeIf { it.isFile }?.readBytes() }.getOrNull()
