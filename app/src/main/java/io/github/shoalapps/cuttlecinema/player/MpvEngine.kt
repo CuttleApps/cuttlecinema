@@ -8,6 +8,7 @@ import android.graphics.SurfaceTexture
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
@@ -121,13 +122,20 @@ class MpvEngine(private val context: Context, private val events: Events) : MPVL
     private fun certificates(home: File): File? = runCatching {
         val store = KeyStore.getInstance("AndroidCAStore").apply { load(null) }
         val file = File(home, "cacert.pem")
+        val trusted = store.aliases().asSequence().filter { it.startsWith("system:") }.sorted().toList()
+        // Reading them all takes a moment, so it's only done when the list has changed.
+        val stamp = "# ${trusted.size} ${trusted.hashCode()} ${Build.FINGERPRINT.hashCode()}"
+        if (file.isFile && file.useLines { it.firstOrNull() } == stamp && File(home, "cacert.done").isFile) return@runCatching file
+        File(home, "cacert.done").delete()
         file.bufferedWriter().use { out ->
-            store.aliases().asSequence().filter { it.startsWith("system:") }.forEach { alias ->
+            out.write("$stamp\n")
+            trusted.forEach { alias ->
                 out.write("-----BEGIN CERTIFICATE-----\n")
                 out.write(Base64.encodeToString(store.getCertificate(alias).encoded, Base64.DEFAULT))
                 out.write("-----END CERTIFICATE-----\n")
             }
         }
+        File(home, "cacert.done").createNewFile()
         file
     }.getOrNull()
 
@@ -136,7 +144,30 @@ class MpvEngine(private val context: Context, private val events: Events) : MPVL
     /** What to start with, where the file has it. */
     data class Wishes(val sound: String = "", val subtitles: String = "", val mode: Int = 0)
 
+    private data class Asked(val url: String, val headers: Map<String, String>, val startMs: Long, val wishes: Wishes)
+    /** What was opened ahead of time and hasn't been played. */
+    private var prepared: Asked? = null
+
+    /** Opens something and stops at its first picture, without a sound, so that playing it takes no time. */
+    fun prepare(url: String, headers: Map<String, String>, startMs: Long, wishes: Wishes) {
+        mpv.setPropertyBoolean("pause", true)
+        paused = true
+        // Enough to start with. It may never be watched.
+        mpv.setPropertyString("cache-secs", "20")
+        open(url, headers, startMs, wishes)
+        prepared = Asked(url, headers, startMs, wishes)
+        changed()
+    }
+
     fun play(url: String, headers: Map<String, String>, startMs: Long, wishes: Wishes = Wishes()) {
+        val ready = prepared == Asked(url, headers, startMs, wishes) && error == null && (opening || loaded)
+        prepared = null
+        mpv.setPropertyString("cache-secs", "3600")
+        if (!ready) open(url, headers, startMs, wishes)
+        resume()
+    }
+
+    private fun open(url: String, headers: Map<String, String>, startMs: Long, wishes: Wishes) {
         // The player only opens web addresses, whatever an add-on sends.
         require(url.startsWith("https://", true) || url.startsWith("http://", true))
         hold()
@@ -165,7 +196,6 @@ class MpvEngine(private val context: Context, private val events: Events) : MPVL
         mpv.setPropertyString("sid", if (wishes.mode == 2) "no" else "auto")
         mpv.setPropertyString("aid", "auto")
         mpv.command(arrayOf("loadfile", url, "replace", "-1", "start=${startMs / 1000.0}"))
-        resume()
     }
 
     fun resume() {
@@ -183,6 +213,7 @@ class MpvEngine(private val context: Context, private val events: Events) : MPVL
     }
 
     fun stop() {
+        prepared = null
         mpv.command(arrayOf("stop"))
         leaveFocus()
         opening = false

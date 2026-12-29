@@ -1,6 +1,7 @@
 package io.github.shoalapps.cuttlecinema.data
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 
 /** What one source calls a title. [videoId] is what it calls the film itself, where that's different. */
 @Serializable
@@ -44,6 +45,7 @@ data class Title(
     }
 }
 
+@Serializable
 data class Episode(
     val refs: List<Ref>,
     val title: String,
@@ -52,8 +54,8 @@ data class Episode(
     val thumbnail: String? = null,
     val overview: String? = null,
     val released: String? = null,
-    /** Some sources send an episode's versions along with it. */
-    val versions: List<Version> = emptyList(),
+    /** Some sources send an episode's versions along with it. They go out of date, so they aren't kept. */
+    @Transient val versions: List<Version> = emptyList(),
 ) {
     /** The same episode has the same key whichever source it came from, as long as it's numbered. */
     val key get() = if (season != null && number != null) "$season:$number" else refs.first().id

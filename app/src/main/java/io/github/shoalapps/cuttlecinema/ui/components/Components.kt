@@ -225,7 +225,7 @@ fun CategoryShelf(row: CategoryRow, list: TitleList, onTitle: (Title) -> Unit, o
             else -> {
                 val state = rememberLazyListState()
                 LaunchedEffect(state, list) {
-                    snapshotFlow { (state.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= list.titles.size - 5 }
+                    snapshotFlow { (state.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= list.titles.size - 5 && !list.loading }
                         .collect { if (it && list.error == null) list.more() }
                 }
                 LazyRow(state = state, contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {

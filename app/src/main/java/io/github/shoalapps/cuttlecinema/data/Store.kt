@@ -29,7 +29,7 @@ data class Settings(
     val subtitles: Int = 0,
     val torrents: Boolean = true,
     val torrentsOnMobileData: Boolean = false,
-    /** Fetches the start of a torrent as soon as its page is open. Without it, only for what you were already watching. */
+    /** Gets any stream ready, torrents or not, as soon as its page is open. Without it, only for what you were already watching. */
     val torrentsEarly: Boolean = false,
     /** Has read what playing a torrent means. */
     val torrentNoticeRead: Boolean = false,

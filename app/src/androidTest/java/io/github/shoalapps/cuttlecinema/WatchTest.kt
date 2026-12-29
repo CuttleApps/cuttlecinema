@@ -62,6 +62,9 @@ class WatchTest {
             .setHeader("Content-Range", "bytes $from-${film.size - 1}/${film.size}").setBody(part)
     }
 
+    /** The add-ons stop answering, as with no signal. The film still plays. */
+    @Volatile private var silent = false
+
     /** What the app sent to be kept, in order. */
     private val sent = java.util.concurrent.CopyOnWriteArrayList<Pair<String, String>>()
 
@@ -103,6 +106,7 @@ class WatchTest {
                 if (request.method == "POST") sent += path to request.body.clone().readUtf8()
                 return when {
                     path == "/film.mkv" -> video(request)
+                    silent -> MockResponse().setResponseCode(503)
                     // Only for whoever is signed in, so the player has to say so too.
                     path.startsWith("/home/Videos/f1/stream") -> if ("shed-token" in request.getHeader("Authorization").orEmpty()) video(request) else MockResponse().setResponseCode(401)
                     path.startsWith("/home/Sessions/Playing") || path.endsWith("/sync_push_watch_progress") -> MockResponse().setResponseCode(204)
@@ -324,6 +328,44 @@ class WatchTest {
         compose.waitUntil(30_000) { player.firstFrame && player.positionMs >= 25_000 }
         instrumentation.runOnMainSync { player.close() }
         compose.waitUntil(10_000) { folder.walk().none { it.isFile } }
+    }
+
+    @Test fun whatWasSeenBeforeIsThereAtOnce() {
+        addBoth()
+        waitFor("The Long Tide")
+        compose.onNodeWithText("The Long Tide").performClick()
+        waitFor("360p")
+        instrumentation.runOnMainSync { player.playFirst() }
+        compose.waitUntil(30_000) { player.firstFrame }
+        instrumentation.runOnMainSync { player.seekTo(20_000) }
+        compose.waitUntil(30_000) { player.positionMs >= 21_000 && !player.buffering }
+        instrumentation.runOnMainSync { player.close() }
+
+        // Part way through it, so its page opens it too, without playing or showing it.
+        val film = AppGraph.store.watching.value.single()
+        instrumentation.runOnMainSync { player.open(film.title) }
+        compose.waitUntil(30_000) { player.prepared }
+        Thread.sleep(1_500)
+        assertEquals(null, player.playing)
+        assertEquals(false, player.isPlaying)
+        assertEquals(film, AppGraph.store.watching.value.single())
+        shot("24-ready")
+        val pressed = System.currentTimeMillis()
+        instrumentation.runOnMainSync { player.playFirst() }
+        compose.waitUntil(10_000) { player.isPlaying && player.firstFrame }
+        android.util.Log.i("WatchTest", "Ready stream started in ${System.currentTimeMillis() - pressed} ms")
+        compose.waitUntil(10_000) { player.positionMs >= film.positionMs + 1_000 }
+        waitForPicture("a stream opened early")
+        changeSizes("A stream opened early")
+        instrumentation.runOnMainSync { player.close() }
+
+        // Nothing answers now, and Home and the page still have what they had.
+        silent = true
+        instrumentation.runOnMainSync { AppGraph.catalogues.refresh() }
+        waitFor("Low Water")
+        instrumentation.runOnMainSync { player.open(film.title.copy(description = null, runtime = null)) }
+        waitFor("A lighthouse keeper counts")
+        instrumentation.runOnMainSync { player.close() }
     }
 
     @Test fun introsAndCreditsCanBeSkipped() {

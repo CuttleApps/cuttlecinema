@@ -13,6 +13,7 @@ import io.github.shoalapps.cuttlecinema.data.Episode
 import io.github.shoalapps.cuttlecinema.data.Episodes
 import io.github.shoalapps.cuttlecinema.data.ErrorLog
 import io.github.shoalapps.cuttlecinema.data.Fault
+import io.github.shoalapps.cuttlecinema.data.Kept
 import io.github.shoalapps.cuttlecinema.data.Merge
 import io.github.shoalapps.cuttlecinema.data.Playback
 import io.github.shoalapps.cuttlecinema.data.Skip
@@ -39,7 +40,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** What's open in the player sheet: the title, its episodes and versions, and the playback itself. */
-class PlayerModel(context: Context, private val scope: CoroutineScope, private val store: Store, private val log: ErrorLog, private val skipTimes: SkipTimes, private val sync: WatchSync, startTorrents: () -> TorrentEngine) : MpvEngine.Events {
+class PlayerModel(context: Context, private val scope: CoroutineScope, private val store: Store, private val log: ErrorLog, private val skipTimes: SkipTimes, private val sync: WatchSync, private val kept: Kept, startTorrents: () -> TorrentEngine) : MpvEngine.Events {
     // ---------------- The sheet, as in CuttleTube ----------------
     /** 0 is the mini player, 1 is the open page. */
     val expand = Animatable(0f)
@@ -84,20 +85,25 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
 
     var onSessionChange: () -> Unit = {}
 
-    val isPlaying get() = engine?.isPlaying == true
     val started get() = playing != null
-    val error get() = torrentProblem ?: engine?.error
-    val positionMs get() = engine?.positionMs ?: 0
-    val durationMs get() = engine?.durationMs ?: 0
-    val bufferedMs get() = engine?.bufferedMs ?: 0
-    val buffering get() = playWhenFound || findingTorrent || starting || engine?.buffering == true
+    /** Something is open in the player that hasn't been asked for yet, which the screens don't show. */
+    var preparing by mutableStateOf(false); private set
+    /** It's open, so playing it takes no time. */
+    val prepared get() = preparing && engine?.loaded == true
+    private val shown get() = engine?.takeIf { !preparing }
+    val isPlaying get() = shown?.isPlaying == true
+    val error get() = torrentProblem ?: shown?.error
+    val positionMs get() = shown?.positionMs ?: 0
+    val durationMs get() = shown?.durationMs ?: 0
+    val bufferedMs get() = shown?.bufferedMs ?: 0
+    val buffering get() = playWhenFound || findingTorrent || starting || shown?.buffering == true
     /** The last picture, while the next one is on its way. */
     val heldFrame get() = engine?.held
-    val firstFrame get() = engine?.firstFrame == true
+    val firstFrame get() = shown?.firstFrame == true
     val speed get() = engine?.speed ?: 1f
-    val tracks get() = engine?.tracks.orEmpty()
-    val paused get() = engine?.paused ?: true
-    val opening get() = findingTorrent || starting || engine?.opening == true
+    val tracks get() = shown?.tracks.orEmpty()
+    val paused get() = shown?.paused ?: true
+    val opening get() = findingTorrent || starting || shown?.opening == true
 
     // ---------------- Torrents ----------------
     private val torrentEngine = lazy(startTorrents)
@@ -140,7 +146,7 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
             try {
                 // Or it could stop this one instead of the last.
                 stopping?.join()
-                val address = torrents.open(version.url, version.fileIndex, version.filename)
+                val address = torrents.open(version.url, version.fileIndex, version.filename, if (at > 0) resume?.fraction ?: 0f else 0f)
                 findingTorrent = false
                 player.play(address, emptyMap(), at, wishes())
             } catch (e: CancellationException) {
@@ -209,22 +215,24 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
     private var earlyJob: Job? = null
 
     /**
-     * Fetches the start of the torrent that the play button would play. Others can see that, so it's only for
-     * something that was already being watched, unless it's been turned on for everything.
+     * Opens what the play button would play, or fetches its start if it's a torrent. Whoever sends it can see
+     * that, so it's only for something that was already being watched, unless it's been turned on for everything.
      */
     private fun getThisReady() {
         if (early != null || playing != null || playWhenFound || loadingVersions || loadingPage) return
         val settings = store.settings.value
-        val pick = firstPlayable()?.takeIf { it.torrent } ?: return
-        if (!settings.torrentNoticeRead || wrongNetwork()) return
+        val pick = firstPlayable() ?: return
+        // A media server is told when something starts, so its own aren't opened early.
+        if (pick.own != null) return
+        if (if (pick.torrent) !settings.torrentNoticeRead || wrongNetwork() else network.isActiveNetworkMetered) return
         val title = title ?: return
         if (!settings.torrentsEarly && store.watching.value.none { it.title.sameAs(title) }) return
-        val from = resume?.fraction ?: 0f
         val stopping = torrentStop
         early = pick
         earlyJob = scope.launch {
-            // Long enough to tell looking from passing by.
-            delay(1_500)
+            delay(EARLY_MS)
+            if (!pick.torrent) return@launch openEarly(pick)
+            val from = resume?.fraction ?: 0f
             stopping?.join()
             if (playing != null) return@launch
             try { torrents.prepare(pick.url, pick.fileIndex, pick.filename, from) } catch (e: CancellationException) { throw e } catch (e: Throwable) { /* Playing it says what's wrong. */ }
@@ -236,6 +244,27 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
             }
             stopTorrent()
         }
+    }
+
+    private suspend fun openEarly(pick: Version) {
+        if (playing != null) return
+        preparing = true
+        // On a phone it can't run on, playing it says so.
+        runCatching { player.prepare(pick.url, pick.headers, resume?.positionMs ?: 0, wishes()) }.onFailure { preparing = false; return }
+        delay(KEEP_READY_SECONDS * 1_000L)
+        if (playing == null) dropPrepared()
+    }
+
+    private fun dropPrepared() {
+        if (!preparing) return
+        engine?.stop()
+        preparing = false
+    }
+
+    /** Starting the player takes a moment, so it's done while the page is being read. */
+    private fun warmUpPlayer() {
+        if (engine != null || versions.none { s -> s.versions.any { it.kind == Version.Kind.PLAY && usable(it) } }) return
+        scope.launch { delay(EARLY_MS / 2); if (title != null) runCatching { player } }
     }
 
     private fun forgetEarly() {
@@ -350,34 +379,42 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
         detailsWaiting = able.size
         able.forEach { source ->
             detailJobs += scope.launch {
+                val key = "${source.key}|${source.detailsKey(opened)}"
+                // What it said last time, until it answers.
+                kept.page(key)?.let { pages[source.key] = it; showDetails(opened, sources) }
                 try {
-                    source.details(opened)?.let { pages[source.key] = it }
+                    source.details(opened)?.let { pages[source.key] = it; launch { kept.keep(key, it) } }
                 } catch (e: SourceException) {
                     // The page does without it. Its versions say what's wrong, if it has any.
                 } finally {
                     if (isActive) {
                         detailsWaiting--
-                        // Always merged in the sources' order, so who answers first makes no difference.
-                        val known = sources.mapNotNull { pages[it.key] }
-                        if (known.isNotEmpty()) {
-                            val page = known.reduce(Merge::pages)
-                            // It keeps the name you tapped, whatever the others call it.
-                            val whole = Merge.titles(page.title, opened)
-                            title = whole.copy(
-                                name = opened.name.ifEmpty { page.title.name },
-                                refs = Merge.titles(opened, page.title).refs,
-                                // Opened as one of several versions, so it doesn't turn into the usual one.
-                                imdb = if (opened.imdb == null && opened.linkedImdb != null) null else whole.imdb,
-                            )
-                            episodes = page.episodes
-                        }
-                        // Where you left off may be an episode that only a slower source knows about.
-                        if (episode == null && (episodeKey == null || !loadingPage)) episodeKey = episodes.firstOrNull()?.key
-                        findVersions()
+                        showDetails(opened, sources)
                     }
                 }
             }
         }
+    }
+
+    /** Puts together what the sources have said so far. */
+    private fun showDetails(opened: Title, sources: List<Source>) {
+        // Always merged in the sources' order, so who answers first makes no difference.
+        val known = sources.mapNotNull { pages[it.key] }
+        if (known.isNotEmpty()) {
+            val page = known.reduce(Merge::pages)
+            // It keeps the name you tapped, whatever the others call it.
+            val whole = Merge.titles(page.title, opened)
+            title = whole.copy(
+                name = opened.name.ifEmpty { page.title.name },
+                refs = Merge.titles(opened, page.title).refs,
+                // Opened as one of several versions, so it doesn't turn into the usual one.
+                imdb = if (opened.imdb == null && opened.linkedImdb != null) null else whole.imdb,
+            )
+            episodes = page.episodes
+        }
+        // Where you left off may be an episode that only a slower source knows about.
+        if (episode == null && (episodeKey == null || !loadingPage)) episodeKey = episodes.firstOrNull()?.key
+        findVersions()
     }
 
     fun choose(next: Episode) {
@@ -440,17 +477,17 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
                     SourceVersions(source, null, unasked = true)
                 }
                 ask == null -> SourceVersions(source, null, sent)
-                known?.ask == ask -> known
+                known?.ask == ask -> known.copy(versions = (sent + known.versions).distinct())
                 else -> SourceVersions(source, ask, sent, loading = true).also { asks += it }
             }
         }
         asks.forEach { entry ->
             versionJobs.remove(entry.source.key)?.cancel()
             versionJobs[entry.source.key] = scope.launch {
-                val answer = try {
-                    entry.copy(versions = (entry.versions + entry.source.versions(about, episode)).distinct(), loading = false)
-                } catch (e: SourceException) { entry.copy(problem = e.message, loading = false) }
-                versions = versions.map { if (it.source.key == entry.source.key) answer else it }
+                var problem: String? = null
+                val answer = try { entry.source.versions(about, episode) } catch (e: SourceException) { problem = e.message; emptyList() }
+                versions = versions.map { if (it.source.key == entry.source.key) it.copy(versions = (it.versions + answer).distinct(), problem = problem, loading = false) else it }
+                warmUpPlayer()
                 playIfWaiting()
                 warmUpTorrents()
                 getThisReady()
@@ -510,6 +547,7 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
         finished = false
         playWhenFound = false
         playing = next
+        preparing = false
         // If it's still being looked for, playing it waits for that instead of starting over.
         if (next != early) forgetEarly()
         picked = null
@@ -619,7 +657,7 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
 
     fun savePosition() {
         val title = title ?: return
-        if (engine?.loaded != true) return
+        if (playing == null || engine?.loaded != true) return
         tell()
         if (episodeKey != null && WatchList.finished(positionMs, durationMs)) return moveOn(title, nextEpisode)
         store.watched(Watching(title, episodeKey, episode?.label.orEmpty(), positionMs, durationMs))
@@ -658,6 +696,7 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
         clearSkips()
         playing = null
         engine?.stop()
+        preparing = false
         onSessionChange()
     }
 
@@ -671,6 +710,8 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
     }
 
     override fun onFailed(code: Int) {
+        // Nobody asked for it yet. If they do, it's tried again, and says so then.
+        if (playing == null) return
         val from = versions.firstOrNull { s -> s.versions.any { it == playing } }
         log.failed(from?.source?.key, Step.PLAYING, title?.type, Fault.PLAYER, code)
     }
@@ -678,6 +719,7 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
     override fun onChanged() = onSessionChange()
 
     override fun onEnded() {
+        if (playing == null) return
         finished = true
         tellStopped(atEnd = true)
         saver?.cancel()
@@ -691,6 +733,9 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
 
 /** How long a torrent is kept ready for someone who hasn't pressed play. */
 private const val KEEP_READY_SECONDS = 180
+
+/** Long enough to tell looking from passing by. */
+private const val EARLY_MS = 1_000L
 
 /** How long before the end the next episode is looked for. */
 private const val READY_MS = 5 * 60_000L

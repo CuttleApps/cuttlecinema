@@ -57,7 +57,8 @@ object AppGraph {
     val nuvioApi by lazy { NuvioApi(http) }
     val nuvio by lazy { NuvioAccount(app, scope, nuvioApi, store, client, log) }
     val sync by lazy { WatchSync(scope, store, nuvio) }
-    val catalogues by lazy { Catalogues(scope, store) }
+    val catalogues by lazy { Catalogues(scope, store, kept) }
+    val kept by lazy { Kept(File(app.cacheDir, "kept")) }
     /** Outlives the activity, so playback carries on in the background. */
-    val player by lazy { PlayerModel(app, scope, store, log, skipTimes, sync) { TorrentEngine(File(app.cacheDir, "torrents")) } }
+    val player by lazy { PlayerModel(app, scope, store, log, skipTimes, sync, kept) { TorrentEngine(File(app.cacheDir, "torrents"), File(app.cacheDir, "torrents-known")) } }
 }
