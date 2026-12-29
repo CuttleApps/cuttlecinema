@@ -1,6 +1,7 @@
 package io.github.shoalapps.cuttlecinema.player
 
 import android.content.Context
+import android.net.ConnectivityManager
 import androidx.compose.animation.core.Animatable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -19,14 +20,18 @@ import io.github.shoalapps.cuttlecinema.data.Title
 import io.github.shoalapps.cuttlecinema.data.TitlePage
 import io.github.shoalapps.cuttlecinema.data.Version
 import io.github.shoalapps.cuttlecinema.data.Watching
+import io.github.shoalapps.cuttlecinema.torrent.TorrentEngine
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** What's open in the player sheet: the title, its episodes and versions, and the playback itself. */
-class PlayerModel(context: Context, private val scope: CoroutineScope, private val store: Store, private val log: ErrorLog) : MpvEngine.Events {
+class PlayerModel(context: Context, private val scope: CoroutineScope, private val store: Store, private val log: ErrorLog, startTorrents: () -> TorrentEngine) : MpvEngine.Events {
     // ---------------- The sheet, as in CuttleTube ----------------
     /** 0 is the mini player, 1 is the open page. */
     val expand = Animatable(0f)
@@ -73,16 +78,98 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
 
     val isPlaying get() = engine?.isPlaying == true
     val started get() = playing != null
-    val error get() = engine?.error
+    val error get() = torrentProblem ?: engine?.error
     val positionMs get() = engine?.positionMs ?: 0
     val durationMs get() = engine?.durationMs ?: 0
     val bufferedMs get() = engine?.bufferedMs ?: 0
-    val buffering get() = playWhenFound || engine?.buffering == true
+    val buffering get() = playWhenFound || findingTorrent || engine?.buffering == true
     val firstFrame get() = engine?.firstFrame == true
     val speed get() = engine?.speed ?: 1f
     val tracks get() = engine?.tracks.orEmpty()
     val paused get() = engine?.paused ?: true
-    val opening get() = engine?.opening == true
+    val opening get() = findingTorrent || engine?.opening == true
+
+    // ---------------- Torrents ----------------
+    private val torrentEngine = lazy(startTorrents)
+    private val torrents by torrentEngine
+    private var torrentJob: Job? = null
+    private var torrentStop: Job? = null
+    private var torrentWatch: Job? = null
+    private var torrentProblem by mutableStateOf<String?>(null)
+    /** Looking for people to get it from, before there's anything to give the player. */
+    private var findingTorrent by mutableStateOf(false)
+    /** How a torrent is doing, to show while it's being waited for. */
+    var torrentStatus by mutableStateOf<String?>(null); private set
+    /** The first torrent ever picked, held until the notice about them has been read. */
+    var torrentAsk by mutableStateOf<Version?>(null); private set
+    var torrentsOn by mutableStateOf(store.settings.value.torrents); private set
+    private val network = context.getSystemService(ConnectivityManager::class.java)
+
+    init { scope.launch { store.settings.collect { torrentsOn = it.torrents } } }
+
+    fun answerTorrentNotice(yes: Boolean) {
+        val version = torrentAsk ?: return
+        torrentAsk = null
+        if (!yes) return
+        store.updateSettings { it.copy(torrentNoticeRead = true) }
+        play(version)
+    }
+
+    private fun wrongNetwork() = network.isActiveNetworkMetered && !store.settings.value.torrentsOnMobileData
+
+    private fun playTorrent(version: Version, at: Long) {
+        engine?.stop()
+        if (wrongNetwork()) {
+            torrentProblem = "Torrents wait for Wi-Fi. You can allow mobile data in Settings."
+            return
+        }
+        findingTorrent = true
+        torrentStatus = "Finding people who share this…"
+        val stopping = torrentStop
+        torrentJob = scope.launch {
+            try {
+                // Or it could stop this one instead of the last.
+                stopping?.join()
+                val address = torrents.open(version.url, version.fileIndex, version.filename)
+                findingTorrent = false
+                player.play(address, emptyMap(), at)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                // The engine is native, so a phone it can't run on throws something other than an exception.
+                val said = e as? SourceException
+                torrentProblem = said?.message ?: "Torrents don't work on this phone. The error log in Settings has the details."
+                log.failed(versions.firstOrNull { s -> s.versions.any { it == version } }?.source?.key, Step.TORRENT, title?.type, said?.fault ?: Fault.UNEXPECTED, error = if (said == null) e else null)
+                stopTorrent()
+            }
+        }
+        torrentWatch = scope.launch {
+            var idle = 0
+            while (isActive) {
+                delay(1_000)
+                val waiting = wrongNetwork()
+                idle = if (findingTorrent || isPlaying || buffering) 0 else idle + 1
+                // Left paused for a while: nobody's watching, so don't keep sending it to others.
+                val now = withContext(Dispatchers.IO) { torrents.hold(waiting || idle > 300); torrents.progress }
+                torrentStatus = when {
+                    waiting -> "Waiting for Wi-Fi"
+                    now == null || now.people == 0 -> "Finding people who share this…"
+                    else -> "From ${now.people} ${if (now.people == 1) "person" else "people"} at ${"%.1f".format(now.bytesPerSecond / 1_000_000.0)} MB/s"
+                }
+            }
+        }
+    }
+
+    private fun stopTorrent() {
+        torrentWatch?.cancel()
+        findingTorrent = false
+        torrentStatus = null
+        val job = torrentJob
+        torrentJob = null
+        if (!torrentEngine.isInitialized()) { job?.cancel(); return }
+        val before = torrentStop
+        torrentStop = scope.launch { job?.cancel(); before?.join(); torrents.stop() }
+    }
 
     val resume: Watching? get() = title?.let { store.position(it, episodeKey) }
 
@@ -211,7 +298,13 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
         findVersions()
     }
 
-    private fun firstPlayable() = versions.firstNotNullOfOrNull { s -> s.versions.firstOrNull { it.kind == Version.Kind.PLAY } }
+    fun usable(version: Version) = version.kind != Version.Kind.UNSUPPORTED && (!version.torrent || torrentsOn)
+
+    /** Something sent from a site starts sooner than a torrent, so torrents only come first when that's all there is. */
+    private fun firstPlayable(): Version? {
+        val all = versions.flatMap { s -> s.versions.filter { it.kind == Version.Kind.PLAY && usable(it) } }
+        return all.firstOrNull { !it.torrent } ?: all.firstOrNull()?.takeIf { !loadingVersions && !loadingPage }
+    }
 
     private fun playIfWaiting() {
         if (!playWhenFound) return
@@ -223,7 +316,8 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
     fun playFirst() { playWhenFound = true; playIfWaiting() }
 
     fun play(next: Version) {
-        if (next.kind != Version.Kind.PLAY) return
+        if (next.kind != Version.Kind.PLAY || !usable(next)) return
+        if (next.torrent && !store.settings.value.torrentNoticeRead) { playWhenFound = false; torrentAsk = next; return }
         val title = title ?: return
         // Changing version part way through carries on from the same place.
         val at = if (playing != null && positionMs > 0 && !finished) positionMs else resume?.positionMs ?: 0
@@ -232,7 +326,9 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
         playWhenFound = false
         playing = next
         subtitles = next.subtitles
-        player.play(next.url, next.headers, at)
+        stopTorrent()
+        torrentProblem = null
+        if (next.torrent) playTorrent(next, at) else player.play(next.url, next.headers, at)
         subtitleJob?.cancel()
         subtitleJob = scope.launch {
             store.sources.value.forEach { (source) ->
@@ -253,6 +349,8 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
     fun togglePlay() {
         when {
             playing == null -> playFirst()
+            // Nothing to pause yet, so it's called off.
+            findingTorrent -> stopPlayback()
             isPlaying || (opening && !paused) -> { player.pause(); savePosition() }
             // Finished, or failed: start the same version again.
             !player.loaded && !opening -> playing?.let(::play)
@@ -293,6 +391,9 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
         savePosition()
         saver?.cancel()
         subtitleJob?.cancel()
+        stopTorrent()
+        torrentProblem = null
+        torrentAsk = null
         playing = null
         engine?.stop()
         onSessionChange()
@@ -317,6 +418,7 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
     override fun onEnded() {
         finished = true
         saver?.cancel()
+        stopTorrent()
         title?.let(store::forget)
         // The next episode is lined up but waits for a tap: its first version isn't always the kind that was playing.
         nextEpisode?.let(::choose)

@@ -92,7 +92,7 @@ class AddonSource(val manifest: Manifest, private val client: AddonClient, priva
             if (found.isNotEmpty()) break
         }
         if (found.none { it.kind != Version.Kind.UNSUPPORTED }) {
-            log.failed(key, Step.VERSIONS, title.type, if (found.isEmpty()) Fault.NOTHING_SENT else if (found.all { it.torrent }) Fault.ONLY_TORRENTS else Fault.NOTHING_PLAYABLE)
+            log.failed(key, Step.VERSIONS, title.type, if (found.isEmpty()) Fault.NOTHING_SENT else if (found.all { it.torrent }) Fault.BROKEN_TORRENTS else Fault.NOTHING_PLAYABLE)
         }
         return found
     }

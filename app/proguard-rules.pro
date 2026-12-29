@@ -7,6 +7,9 @@
 # mpv calls these from native code.
 -keep class dev.jdtech.mpv.** { *; }
 
+# So does libtorrent.
+-keep class org.libtorrent4j.** { *; }
+
 -dontwarn org.bouncycastle.**
 -dontwarn org.conscrypt.**
 -dontwarn org.openjsse.**

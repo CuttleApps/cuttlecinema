@@ -32,6 +32,11 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.libtorrent4j.SessionManager
+import org.libtorrent4j.SessionParams
+import org.libtorrent4j.SettingsPack
+import org.libtorrent4j.TorrentBuilder
+import org.libtorrent4j.TorrentInfo
 
 /** Two add-ons on this phone, one of them slow and partly broken, used the way a person would. */
 @OptIn(ExperimentalTestApi::class)
@@ -41,6 +46,10 @@ class WatchTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val film = instrumentation.context.assets.open("film.mkv").readBytes()
     private val server = MockWebServer()
+    /** The test film as a torrent, shared from this phone to itself. */
+    private val shared = File(instrumentation.targetContext.cacheDir, "seed/film.mkv").apply { parentFile!!.mkdirs(); writeBytes(film) }
+    private val seed by lazy { TorrentInfo(TorrentBuilder().path(shared).generate().entry().bencode()) }
+    private var seeder: SessionManager? = null
     private val player get() = AppGraph.player
 
     private fun json(text: String) = MockResponse().setHeader("Content-Type", "application/json").setBody(text)
@@ -64,6 +73,8 @@ class WatchTest {
             "/alpha/meta/series/tt9.json" to """{"meta":{"id":"tt9","type":"series","name":"Harbour Lights","description":"Night shifts on the quay.","videos":[{"id":"tt9:1:1","season":1,"episode":1,"title":"Moorings"},{"id":"tt9:1:2","season":1,"episode":2,"title":"Slack Tide"}]}}""",
             "/alpha/stream/movie/tt1.json" to """{"streams":[{"name":"360p","description":"HEVC 10-bit, Dolby Digital Plus 5.1","url":"${server.url("/film.mkv")}"},{"name":"Torrent","infoHash":"00"}]}""",
             "/alpha/stream/series/tt9%3A1%3A2.json" to """{"streams":[{"name":"Episode two","url":"${server.url("/film.mkv")}"}]}""",
+            "/alpha/meta/movie/tt2.json" to """{"meta":{"id":"tt2","type":"movie","name":"Low Water","description":"Only shared as a torrent."}}""",
+            "/alpha/stream/movie/tt2.json" to """{"streams":[{"name":"Shared copy","url":"magnet:?xt=urn:btih:${seed.infoHash().toHex()}&x.pe=127.0.0.1:16881"}]}""",
             "/beta/manifest.json" to """{"id":"beta","name":"Beta","version":"2.0.0","description":"","types":["movie"],"resources":["catalog","meta",{"name":"stream","types":["movie"],"idPrefixes":["lib:"]}],
                 "catalogs":[{"type":"movie","id":"slow","name":"Slow shelf"},{"type":"movie","id":"broken","name":"Broken shelf"},{"type":"movie","id":"find","name":"Find","extra":[{"name":"search","isRequired":true}]}]}""",
             "/beta/catalog/movie/find/search=tide.json" to """{"metas":[{"id":"lib:1","imdb_id":"tt1","type":"movie","name":"Long Tide, The"}]}""",
@@ -92,6 +103,7 @@ class WatchTest {
         }
         // It complains about the answer it is still holding back.
         runCatching { server.shutdown() }
+        seeder?.stop()
     }
 
     private fun shot(name: String) {
@@ -212,6 +224,34 @@ class WatchTest {
         waitFor("it answered with an error (500)")
         compose.onAllNodesWithText("Beta", substring = true).assertCountEquals(0)
         compose.onAllNodesWithText("${server.port}", substring = true).assertCountEquals(0)
+    }
+
+    @Test fun aTorrentPlaysAfterItsNotice() {
+        seeder = SessionManager().apply {
+            start(SessionParams(SettingsPack().listenInterfaces("127.0.0.1:16881")))
+            download(seed, shared.parentFile)
+        }
+        instrumentation.runOnMainSync { AppGraph.store.updateSettings { it.copy(torrents = true, torrentNoticeRead = false, torrentsOnMobileData = true) } }
+        addBoth()
+        waitFor("Low Water")
+        compose.onNodeWithText("Low Water").performClick()
+        waitFor("Shared copy")
+        shot("13-torrent")
+        compose.onNodeWithText("Shared copy").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("torrent-play"), 5_000)
+        assertEquals(null, player.playing)
+        shot("14-torrent-notice")
+        compose.onNodeWithTag("torrent-play").performClick()
+        compose.waitUntil(60_000) { player.error != null || (player.firstFrame && player.positionMs >= 3_000) }
+        assertEquals(null, player.error)
+        waitForPicture("a torrent")
+        instrumentation.runOnMainSync { player.seekTo(25_000) }
+        compose.waitUntil(30_000) { player.positionMs >= 26_000 && !player.buffering }
+        shot("15-torrent-playing")
+        instrumentation.runOnMainSync { player.close() }
+        // Nothing of it stays on the phone.
+        val folder = File(instrumentation.targetContext.cacheDir, "torrents")
+        compose.waitUntil(10_000) { folder.walk().none { it.isFile } }
     }
 
     @Test fun searchMergesEverySource() {

@@ -10,9 +10,11 @@ import io.github.shoalapps.cuttlecinema.data.Catalogues
 import io.github.shoalapps.cuttlecinema.data.ErrorLog
 import io.github.shoalapps.cuttlecinema.data.Store
 import io.github.shoalapps.cuttlecinema.player.PlayerModel
+import io.github.shoalapps.cuttlecinema.torrent.TorrentEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import okhttp3.Cache
 import okhttp3.OkHttpClient
 import java.io.File
@@ -21,6 +23,8 @@ class CinemaApp : Application(), SingletonImageLoader.Factory {
     override fun onCreate() {
         super.onCreate()
         AppGraph.app = this
+        // Left behind if the app was closed by force during a torrent.
+        AppGraph.scope.launch(Dispatchers.IO) { File(cacheDir, "torrents").deleteRecursively() }
         // Noted for the error log, then left to Android as before.
         val before = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
@@ -45,5 +49,5 @@ object AppGraph {
     val client by lazy { AddonClient(http.newBuilder().cache(Cache(File(app.cacheDir, "addons"), 20L * 1024 * 1024)).build()) }
     val catalogues by lazy { Catalogues(scope, store) }
     /** Outlives the activity, so playback carries on in the background. */
-    val player by lazy { PlayerModel(app, scope, store, log) }
+    val player by lazy { PlayerModel(app, scope, store, log) { TorrentEngine(File(app.cacheDir, "torrents")) } }
 }

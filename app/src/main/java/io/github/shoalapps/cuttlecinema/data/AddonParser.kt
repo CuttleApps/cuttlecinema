@@ -1,5 +1,6 @@
 package io.github.shoalapps.cuttlecinema.data
 
+import io.github.shoalapps.cuttlecinema.torrent.Magnet
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -174,15 +175,19 @@ object AddonParser {
 
     private fun version(o: JsonObject): Version {
         val hints = o.obj("behaviorHints")
+        val hash = o.text("infoHash")
         val play = web(o.text("url"))
+        val torrent = play == null && (hash != null || o.text("url")?.startsWith("magnet:", true) == true)
+        val magnet = if (torrent) hash?.let { Magnet.of(it, o["sources"].strings()) } ?: o.text("url")?.let(Magnet::link) else null
         val open = o.text("ytId")?.takeIf { id -> id.all { it.isLetterOrDigit() || it == '-' || it == '_' } }
             ?.let { "https://www.youtube.com/watch?v=$it" } ?: web(o.text("externalUrl"))
         return Version(
             name = o.text("name").orEmpty(),
             detail = o.text("description") ?: o.text("title").orEmpty(),
-            torrent = o.text("infoHash") != null || o.text("url")?.startsWith("magnet:", true) == true,
-            kind = if (play != null) Version.Kind.PLAY else if (open != null) Version.Kind.OPEN else Version.Kind.UNSUPPORTED,
-            url = play ?: open.orEmpty(),
+            torrent = torrent,
+            fileIndex = o.int("fileIdx"),
+            kind = if (play != null || magnet != null) Version.Kind.PLAY else if (open != null) Version.Kind.OPEN else Version.Kind.UNSUPPORTED,
+            url = play ?: magnet ?: open.orEmpty(),
             headers = hints?.obj("proxyHeaders")?.obj("request").orEmpty().mapNotNull { (k, v) ->
                 val value = (v as? JsonPrimitive)?.takeIf { it !is JsonNull }?.content ?: return@mapNotNull null
                 // A line break would let an add-on write extra headers of its own.

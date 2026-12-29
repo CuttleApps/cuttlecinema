@@ -63,12 +63,17 @@ fun SettingsScreen(onBack: () -> Unit, onLog: () -> Unit) {
                     SettingsChoices("Double tap to skip", null, steps.map { s -> "${s}s" }, steps.indexOf(settings.doubleTapSeconds), it) { i -> update { s -> s.copy(doubleTapSeconds = steps[i]) } }
                 }
             }
+            settingsGroup("Torrents") {
+                row { SettingsToggle("Play torrents", "Others can see your internet address, and your phone uploads while you watch", settings.torrents, it) { on -> update { s -> s.copy(torrents = on) } } }
+                if (settings.torrents) row { SettingsToggle("Use mobile data for torrents", "Uses a lot of data, both down and up", settings.torrentsOnMobileData, it) { on -> update { s -> s.copy(torrentsOnMobileData = on) } } }
+            }
             settingsGroup("Help") {
                 row { SettingsLink("Error log", "What went wrong lately, to read or share. Nothing is sent by itself.", it, onClick = onLog) }
             }
             settingsGroup("About") {
                 row { SettingsLink("Version ${BuildConfig.VERSION_NAME}", "One of the Cuttle Apps", it) { openExternal(context, "https://shoalapps.github.io") } }
                 row { SettingsLink("Player: mpv and FFmpeg", "Free software under the GNU GPL, as is this app", it) { openExternal(context, "https://github.com/jarnedemeulemeester/libmpv-android") } }
+                row { SettingsLink("Torrents: libtorrent", "Free software under the BSD and MIT licences", it) { openExternal(context, "https://github.com/aldenml/libtorrent4j") } }
             }
         }
     }
