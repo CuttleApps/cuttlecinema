@@ -130,7 +130,9 @@ class WatchTest {
             Thread.sleep(300)
         }
         shot("no-picture")
-        throw AssertionError("No picture: $what")
+        var state = ""
+        instrumentation.runOnMainSync { state = player.player.describePicture() }
+        throw AssertionError("No picture: $what ($state)")
     }
 
     /** In and out of full screen, and into the mini player, without the player starting its picture again or stopping to load. */

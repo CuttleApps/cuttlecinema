@@ -262,12 +262,19 @@ class MpvEngine(private val context: Context, private val events: Events) : MPVL
         if (view.parent === place) return
         hold()
         (view.parent as? ViewGroup)?.removeView(view)
+        // Given back before the view is on screen again. Later, it would listen for pictures on a texture of its own.
+        texture?.let { main.removeCallbacks(leave); if (view.surfaceTexture !== it) view.setSurfaceTexture(it) }
         place.addView(view, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
     }
 
     fun detach(place: FrameLayout) {
         if (view.parent === place) place.removeView(view)
     }
+
+    /** Where the picture has got to, for a test that can't find it. */
+    fun describePicture() = "first $firstFrame, drawing $drawing, starts $pictureStarts, held ${held != null}, view ${view.width}x${view.height} available ${view.isAvailable} " +
+        "attached ${view.isAttachedToWindow} shown ${view.isShown} kept ${texture === view.surfaceTexture}, mpv ${mpv.getPropertyString("vo")} ${mpv.getPropertyString("android-surface-size")} ${mpv.getPropertyString("hwdec-current")}, " +
+        "middle " + (runCatching { view.getBitmap(9, 9)?.getPixel(4, 4)?.toUInt()?.toString(16) }.getOrNull() ?: "none")
 
     private fun hold() {
         if (!firstFrame || !view.isAvailable || view.width == 0) return
