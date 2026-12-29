@@ -8,7 +8,7 @@ on:
 permissions:
   contents: write
 
-# Releases go out one at a time, so an older one can't replace a newer one's description.
+# Releases go out one at a time, in order.
 concurrency:
   group: release
 
@@ -17,7 +17,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
-      PACKAGE: io.github.shoalapps.cuttlecinema
       TAG: build-${{ github.run_number }}
     steps:
       - uses: actions/checkout@v7
@@ -32,11 +31,9 @@ jobs:
       - name: Unpack the release signing key
         env:
           KEYSTORE_BASE64: ${{ secrets.SHOAL_KEYSTORE_BASE64 }}
-          CHANNEL_KEY: ${{ secrets.CHANNEL_KEY }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$CHANNEL_KEY" ]; then
+          if [ -n "$KEYSTORE_BASE64" ]; then
             echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
-            (umask 077; printf %s "$CHANNEL_KEY" > "$RUNNER_TEMP/channel.key")
             echo "SHOAL_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
           else
             echo "::warning::The signing secrets aren't set, so this build isn't released"
@@ -61,7 +58,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          previous=$(gh release list --limit 1 --json tagName --jq '.[0].tagName // ""')
+          previous=$(gh release list --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName // ""')
           git log --no-merges --format='- %s' ${previous:+$previous..}HEAD | head -20 > notes.md
           [ -s notes.md ] || echo "- Rebuilt with no changes" > notes.md
           mkdir dist
@@ -71,24 +68,3 @@ jobs:
           done
           mv dist/CuttleCinema-universal.apk dist/CuttleCinema.apk
           gh release create "$TAG" dist/*.apk --target "$GITHUB_SHA" --title "Cuttle Cinema build $GITHUB_RUN_NUMBER" --notes-file notes.md
-
-      - name: Tell Cuttle Apps
-        if: env.SHOAL_KEYSTORE != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          # A private repository's files are only handed over at their address in GitHub's API.
-          apk=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '.assets[] | select(.name == "CuttleCinema-arm64-v8a.apk") | .url')
-          mkdir channel
-          java tools/PrivateRelease.java manifest --package "$PACKAGE" --version "$GITHUB_RUN_NUMBER" --apk-url "$apk" \
-            --apk dist/CuttleCinema-arm64-v8a.apk --key-file "$RUNNER_TEMP/channel.key" --notes-file notes.md --out latest.bin
-          # As text: GitHub's API takes some encrypted files for UTF-16 and garbles them.
-          base64 -w0 latest.bin > channel/latest.txt
-          cd channel
-          git init -q
-          git config user.name "github-actions[bot]"
-          git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
-          git checkout -q -b channel
-          git add latest.txt
-          git commit -qm "Build $GITHUB_RUN_NUMBER"
-          git push -qf "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY" channel
