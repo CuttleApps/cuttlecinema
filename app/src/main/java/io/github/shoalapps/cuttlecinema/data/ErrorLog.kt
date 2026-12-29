@@ -34,6 +34,7 @@ enum class Fault(val words: String) {
     NOT_AN_ADDON("it answered, but not as an add-on"),
     PLUGIN("it's a Nuvio plugin, not an add-on"),
     NOTHING_SENT("it had nothing"),
+    OTHER_IDS("it wasn't asked, because it finds titles by ids the others don't give"),
     BROKEN_TORRENTS("its torrent links were broken"),
     NOTHING_PLAYABLE("it had nothing the app can play"),
     NO_ADDON("no add-on set up gives streams for this"),
@@ -62,6 +63,9 @@ class ErrorLog(private val file: File?, private val now: () -> Long = System::cu
         val code: Int? = null,
         val ms: Long? = null,
         val trace: List<String> = emptyList(),
+        /** Which kinds of id the title had, and which the add-on takes. */
+        val has: List<String> = emptyList(),
+        val takes: List<String> = emptyList(),
         val times: Int = 1,
     ) {
         fun sameAs(o: Entry) = copy(at = 0, ms = null, times = 1) == o.copy(at = 0, ms = null, times = 1)
@@ -79,6 +83,15 @@ class ErrorLog(private val file: File?, private val now: () -> Long = System::cu
     /** [key] is the source's own, and only decides its number. */
     fun failed(key: String?, step: Step, type: String?, fault: Fault, code: Int? = null, ms: Long? = null, error: Throwable? = null) =
         add(Entry(now(), key?.let(::number), step, type?.let(::kind), fault, code, ms, error?.let(::trace).orEmpty()))
+
+    /** Only the kinds of id are kept, and only well-known ones: an add-on's own could name it. */
+    fun missingIds(key: String, type: String?, has: List<String>, takes: List<String>) =
+        add(Entry(now(), number(key), Step.VERSIONS, type?.let(::kind), Fault.OTHER_IDS, has = idKinds(has), takes = idKinds(takes)))
+
+    private fun idKinds(ids: List<String>) = ids.map { id ->
+        val name = id.substringBefore(':').lowercase()
+        if (name == "tt" || name.matches(IMDB)) "imdb" else if (name in ID_KINDS) name else "its own"
+    }.distinct().sorted()
 
     fun crashed(error: Throwable) = add(Entry(now(), fault = Fault.UNEXPECTED, trace = trace(error)))
 
@@ -129,6 +142,7 @@ class ErrorLog(private val file: File?, private val now: () -> Long = System::cu
                 e.type?.let { append(" ($it)") }
                 if (e.step != null) append(": ")
                 append(e.fault.words)
+                if (e.takes.isNotEmpty()) append(" (has ${e.has.joinToString()}; takes ${e.takes.joinToString()})")
                 e.code?.let { append(" ($it)") }
                 e.ms?.let { append(String.format(Locale.ENGLISH, ", after %.1f s", it / 1000.0)) }
                 if (e.times > 1) append(", ${e.times} times")
@@ -140,6 +154,8 @@ class ErrorLog(private val file: File?, private val now: () -> Long = System::cu
 
     private companion object {
         const val KEEP = 150
+        val IMDB = Regex("tt\\d+")
+        val ID_KINDS = setOf("imdb", "tmdb", "tvdb", "kitsu", "mal", "anilist", "anidb", "trakt", "tvmaze", "simkl")
         val KINDS = setOf("movie", "series", "tv", "channel", "anime")
     }
 }
