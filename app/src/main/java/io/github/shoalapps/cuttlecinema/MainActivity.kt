@@ -18,12 +18,14 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import io.github.shoalapps.cuttlecinema.player.PlaybackService
 import io.github.shoalapps.cuttlecinema.ui.AppRoot
 import io.github.shoalapps.cuttlecinema.ui.theme.CinemaTheme
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -41,7 +43,10 @@ class MainActivity : ComponentActivity() {
         // Only a fresh launch: reopening from Recents hands over the same link again.
         if (savedInstanceState == null && (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) takeLink(intent)
 
-        AppGraph.sync.refreshIfOld()
+        lifecycleScope.launch {
+            // Whenever the app is come back to, and every few minutes until it's left.
+            repeatOnLifecycle(Lifecycle.State.STARTED) { while (true) { AppGraph.sync.refreshIfOld(); delay(5 * 60_000) } }
+        }
 
         lifecycleScope.launch {
             // The service, and the question about notifications, wait until there's something to play.

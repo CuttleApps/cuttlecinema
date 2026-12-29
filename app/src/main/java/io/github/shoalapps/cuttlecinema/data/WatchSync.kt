@@ -17,7 +17,7 @@ class WatchSync(private val scope: CoroutineScope, private val store: Store, pri
         askServers()
     }
 
-    /** When the app opens, unless it was only just done. */
+    /** Now and then while the app is open. Each has its own idea of what's old. */
     fun refreshIfOld() {
         nuvio.syncIfOld()
         if (System.currentTimeMillis() - askedAt > 10 * 60_000) { askedAt = System.currentTimeMillis(); askServers() }

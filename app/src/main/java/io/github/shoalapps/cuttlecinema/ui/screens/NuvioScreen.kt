@@ -2,6 +2,7 @@
 
 package io.github.shoalapps.cuttlecinema.ui.screens
 
+import android.text.format.DateUtils
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -20,6 +21,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -47,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import io.github.shoalapps.cuttlecinema.AppGraph
 import io.github.shoalapps.cuttlecinema.ui.components.LocalBottomPadding
 import io.github.shoalapps.cuttlecinema.ui.components.openExternal
+import io.github.shoalapps.common.expressive.SettingsToggle
 import io.github.shoalapps.common.ui.LocalisedIcon as Icon
 import io.github.shoalapps.common.ui.LocalisedText as Text
 
@@ -92,7 +95,15 @@ fun NuvioScreen(onBack: () -> Unit) {
                         Button(onClick = account::sync, enabled = !account.busy) { Text("Sync now") }
                         OutlinedButton(onClick = account::signOut) { Text("Sign out") }
                     }
-                    Text("It also syncs when you open the app and when you pull down on Home. Signing out keeps what was brought over.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    SettingsToggle(
+                        "Sync by itself", "While the app is open, every few hours when it's closed, and as you watch", account.byItself,
+                        ListItemDefaults.segmentedShapes(0, 1),
+                    ) { account.syncByItself(it) }
+                    if (account.syncedAt > 0) Text(
+                        "Last synced: ${DateUtils.formatDateTime(context, account.syncedAt, if (DateUtils.isToday(account.syncedAt)) DateUtils.FORMAT_SHOW_TIME else DateUtils.FORMAT_SHOW_TIME or DateUtils.FORMAT_SHOW_DATE)}",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("nuvio-synced"),
+                    )
+                    Text("Pulling down on Home syncs too. Signing out keeps what was brought over.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             if (account.busy) LoadingIndicator()

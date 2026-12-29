@@ -6,12 +6,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.time.LocalDate
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
@@ -19,7 +21,16 @@ import kotlinx.serialization.json.Json
  * Someone's Nuvio account. It brings over add-ons, the library, where they got to and their languages, and
  * sends back where they got to here. Nothing else there is changed. Kept on this phone in a file of its own, which stays out of backups.
  */
-class NuvioAccount(context: Context, private val scope: CoroutineScope, private val api: NuvioApi, private val store: Store, private val client: AddonClient, private val log: ErrorLog) {
+class NuvioAccount(context: Context, private val scope: CoroutineScope, private val api: NuvioApi, private val store: Store, private val client: AddonClient, private val log: ErrorLog, private val device: Device) {
+    /** What it needs from whatever it runs on. */
+    interface Device {
+        val online: Boolean
+        /** Something couldn't be sent. [syncByItself] is to be called when there's a connection again. */
+        fun later()
+        /** Whether [syncByItself] is to be called now and then, also while the app is closed. */
+        fun keepUp(on: Boolean)
+    }
+
     @Serializable
     private data class Saved(
         val session: NuvioSession? = null,
@@ -36,6 +47,9 @@ class NuvioAccount(context: Context, private val scope: CoroutineScope, private 
         val subtitleSecond: String? = null,
         val noSubtitles: Boolean = false,
         val syncedAt: Long = 0,
+        /** When add-ons, the library and languages were last asked for too, which seldom change. */
+        val allAt: Long = 0,
+        val byItself: Boolean = true,
         /** Watched here, and not sent yet. */
         val unsent: List<NuvioProgress> = emptyList(),
         /** Marked as watched here, and not sent yet. */
@@ -48,10 +62,19 @@ class NuvioAccount(context: Context, private val scope: CoroutineScope, private 
     private val prefs = context.getSharedPreferences("nuvio", Context.MODE_PRIVATE)
     private var saved by mutableStateOf(prefs.getString("account", null)?.let { runCatching { json.decodeFromString<Saved>(it) }.getOrNull() } ?: Saved())
     private val turn = Mutex()
+    private var triedAt = 0L
+    /** At least this long between two. Shorter in tests. */
+    var gapMs = 60_000L
+
+    init { device.keepUp(ready && saved.byItself) }
 
     val signedIn get() = saved.session != null
     val profileName get() = saved.profileName
     val library get() = saved.library
+    val syncedAt get() = saved.syncedAt
+    /** Without this it only syncs when it's told to. */
+    val byItself get() = saved.byItself
+    private val ready get() = saved.session != null && saved.profile != null
     /** To choose from, when there's more than one and none is chosen yet. */
     var profiles by mutableStateOf<List<NuvioProfile>>(emptyList()); private set
     var busy by mutableStateOf(false); private set
@@ -90,13 +113,55 @@ class NuvioAccount(context: Context, private val scope: CoroutineScope, private 
     private suspend fun pick(profile: NuvioProfile) {
         profiles = emptyList()
         save(saved.copy(profile = profile.index, profileName = profile.name))
+        device.keepUp(saved.byItself)
         bring()
     }
 
-    fun sync() { if (saved.profile != null) work { bring() } }
+    fun sync() { if (ready) work { bring() } }
 
-    /** When the app opens, unless it was only just done. */
-    fun syncIfOld() { if (System.currentTimeMillis() - saved.syncedAt > 10 * 60_000) sync() }
+    fun syncByItself(on: Boolean) {
+        save(saved.copy(byItself = on))
+        device.keepUp(on && ready)
+        if (on) syncIfOld()
+    }
+
+    /** While the app is open, unless it was only just done. */
+    fun syncIfOld() {
+        val now = System.currentTimeMillis()
+        if (now - maxOf(saved.syncedAt, triedAt) in 0 until gapMs) return
+        triedAt = now
+        scope.launch { syncByItself() }
+    }
+
+    /** Nobody is looking, so it only says what went wrong if something has to be done about it. False if it's worth trying again. */
+    suspend fun syncByItself(): Boolean {
+        if (!ready || !saved.byItself) return true
+        if (!device.online) return false
+        return try {
+            turn.withLock { bring(everything = System.currentTimeMillis() - saved.allAt !in 0 until ALL_MS) }
+            problem = null
+            true
+        } catch (e: SourceException) {
+            failed(e)
+            if (!signedIn) problem = e.message
+            // An answer that says no would be the same next time.
+            e.code != null && e.code < 500
+        }
+    }
+
+    /** Having no connection is nobody's fault. */
+    private fun failed(e: SourceException) { if (e.code != null || device.online) log.failed(null, Step.ACCOUNT, null, e.fault, e.code) }
+
+    /** Sends what was just watched or marked. What can't be sent now goes as soon as it can. */
+    private fun sendNow(what: suspend (Int) -> Unit) {
+        if (!saved.byItself) return
+        scope.launch {
+            try { turn.withLock { saved.profile?.let { what(it) } } } catch (e: SourceException) {
+                failed(e)
+                if (ready && (e.code == null || e.code >= 500)) device.later()
+            }
+        }
+    }
 
     private var sentAt = 0L
 
@@ -107,8 +172,7 @@ class NuvioAccount(context: Context, private val scope: CoroutineScope, private 
         save(saved.copy(unsent = (saved.unsent.filterNot(new::sameAs) + new).takeLast(MOST_UNSENT)))
         if (playback.stage == Playback.Stage.GOING && !playback.paused && System.currentTimeMillis() - sentAt < 3 * 60_000) return
         sentAt = System.currentTimeMillis()
-        // Left for the next sync if it can't be sent now.
-        scope.launch { try { turn.withLock { saved.profile?.let { send(it) } } } catch (e: SourceException) { log.failed(null, Step.ACCOUNT, null, e.fault, e.code) } }
+        sendNow(::send)
     }
 
     private fun serverKeys() = store.sources.value.map { it.source }.filterIsInstance<ServerSource>().map { it.key }.toSet()
@@ -119,7 +183,7 @@ class NuvioAccount(context: Context, private val scope: CoroutineScope, private 
         val these = NuvioProgressReader.seen(title, episodes, saved.library, serverKeys(), System.currentTimeMillis())
         val others = saved.unsentSeen.filterNot { o -> these.any { it.contentId == o.contentId && it.key == o.key } }
         save(saved.copy(unsentSeen = if (watched) others + these else others))
-        if (watched) scope.launch { try { turn.withLock { saved.profile?.let { sendSeen(it) } } } catch (e: SourceException) { log.failed(null, Step.ACCOUNT, null, e.fault, e.code) } }
+        if (watched) sendNow(::sendSeen)
     }
 
     private suspend fun sendSeen(profile: Int) {
@@ -151,6 +215,7 @@ class NuvioAccount(context: Context, private val scope: CoroutineScope, private 
     fun signOut() {
         val session = saved.session ?: return
         save(Saved())
+        device.keepUp(false)
         profiles = emptyList()
         problem = null
         result = null
@@ -166,27 +231,29 @@ class NuvioAccount(context: Context, private val scope: CoroutineScope, private 
 
     private suspend fun renew(old: NuvioSession): NuvioSession = try {
         // Saved before it's used: the old one stops working at once.
-        api.refresh(old).also { save(saved.copy(session = it)) }
+        withContext(NonCancellable) { api.refresh(old).also { save(saved.copy(session = it)) } }
     } catch (e: SourceException) {
         if (e.code !in listOf(400, 401, 403)) throw e
         save(saved.copy(session = null))
         throw SourceException("Nuvio signed you out. Sign in again.", Fault.ERROR_CODE, e.code)
     }
 
-    private suspend fun bring() {
+    /** Without [everything] only what changes from day to day. */
+    private suspend fun bring(everything: Boolean = true) {
         val profile = saved.profile ?: return
         send(profile)
-        val (added, failed) = bringAddons(profile)
-        val library = ask { api.library(it, profile) }
-        save(saved.copy(library = Merge.list(library)))
+        val (added, failed) = if (everything) bringAddons(profile) else 0 to 0
+        if (everything) { val library = ask { api.library(it, profile) }; save(saved.copy(library = Merge.list(library))) }
         val watched = bringProgress(profile)
         // The rest is worth having without it.
         try { bringSeen(profile) } catch (e: SourceException) { log.failed(null, Step.ACCOUNT, null, e.fault, e.code) }
+        if (!everything) return save(saved.copy(syncedAt = System.currentTimeMillis()))
         bringLanguages(profile)
-        save(saved.copy(syncedAt = System.currentTimeMillis()))
+        val now = System.currentTimeMillis()
+        save(saved.copy(syncedAt = now, allAt = now))
         fun many(n: Int, what: String) = "$n $what${if (n == 1) "" else "s"}"
         result = listOfNotNull(
-            many(added, "new add-on"), "${library.size} in your library", "$watched to carry on with",
+            many(added, "new add-on"), "${saved.library.size} in your library", "$watched to carry on with",
         ).joinToString(", ") + "." + if (failed > 0) " ${many(failed, "add-on")} couldn't be read." else ""
     }
 
@@ -250,5 +317,6 @@ class NuvioAccount(context: Context, private val scope: CoroutineScope, private 
         ))
     }
 
-    private companion object { const val MOST = 25; const val MOST_UNSENT = 100 }
+    private companion object { const val MOST = 25; const val MOST_UNSENT = 100
+        const val ALL_MS = 10 * 60_000L }
 }
