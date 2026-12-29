@@ -19,7 +19,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: desktop-${{ github.ref }}
@@ -112,25 +112,15 @@ jobs:
           compression-level: 0
           retention-days: 7
 
-  # Only once all three have played a film.
-  release:
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    needs: package
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v7
-        with:
-          pattern: package-*
-          merge-multiple: true
-          path: out
-      - uses: softprops/action-gh-release@v3
+      # Each system by itself, so one that's waiting for a builder doesn't hold up the others.
+      - name: Release it
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: desktop-latest
           name: CuttleCinema for your computer
           body: |
-            Version 1.0.${{ github.run_number }}, for Linux, Windows and Macs with Apple's own processors.
+            For Linux, Windows and Macs with Apple's own processors.
 
             - **Linux**: the AppImage runs on most systems made since 2024. Allow it to run in its properties, then open it. There's a .deb for Ubuntu and Debian too.
             - **Windows and Mac**: these aren't signed yet, so your computer warns you the first time.
