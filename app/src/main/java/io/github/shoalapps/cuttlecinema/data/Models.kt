@@ -56,6 +56,8 @@ data class Episode(
     val released: String? = null,
     /** Some sources send an episode's versions along with it. They go out of date, so they aren't kept. */
     @Transient val versions: List<Version> = emptyList(),
+    /** When its source says it was watched. Null when it doesn't say so. */
+    @Transient val watchedAt: Long? = null,
 ) {
     /** The same episode has the same key whichever source it came from, as long as it's numbered. */
     val key get() = if (season != null && number != null) "$season:$number" else refs.first().id

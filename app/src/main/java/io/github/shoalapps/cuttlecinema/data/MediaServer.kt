@@ -168,8 +168,8 @@ class ServerSource(val server: SavedServer, private val client: AddonClient, pri
     private suspend fun ask(path: String, vararg query: Pair<String, String>): JsonObject =
         json(send("$path?" + (listOf("userId" to server.userId) + query).joinToString("&") { (k, v) -> "$k=${enc(v)}" })) as? JsonObject ?: throw unreadable()
 
-    private suspend fun send(path: String, json: String? = null): String {
-        val answer = client.ask("${server.base}/$path", MediaServers.headers(server.emby, server.device, server.token), json)
+    private suspend fun send(path: String, json: String? = null, delete: Boolean = false): String {
+        val answer = client.ask("${server.base}/$path", MediaServers.headers(server.emby, server.device, server.token), json, delete)
         if (answer.code == 401) throw SourceException("${server.name} wants you to sign in again. Add it again in Sources.", Fault.SIGNED_OUT, 401)
         if (answer.code !in 200..299) throw client.refused(host, answer.code)
         return answer.text
@@ -232,6 +232,8 @@ class ServerSource(val server: SavedServer, private val client: AddonClient, pri
             Episode(
                 listOf(Ref(key, id)), o.text("Name").orEmpty(), o.text("ParentIndexNumber")?.toIntOrNull(), o.text("IndexNumber")?.toIntOrNull(),
                 picture(id, "Primary", (o["ImageTags"] as? JsonObject)?.text("Primary"), 480), o.text("Overview"), o.text("PremiereDate")?.take(10),
+                // Marked by hand, it can come without a date. Anything noted here is newer than that.
+                watchedAt = (o["UserData"] as? JsonObject)?.takeIf { it.text("Played") == "true" }?.let { date(it) ?: 1 },
             )
         }.distinctBy { it.key }.sortedWith(compareBy({ it.season == 0 }, { it.season ?: Int.MAX_VALUE }, { it.number ?: Int.MAX_VALUE }))
     }
@@ -259,7 +261,7 @@ class ServerSource(val server: SavedServer, private val client: AddonClient, pri
     override suspend fun watching(): List<Watching> = doing(Step.PROGRESS, null) {
         ask(if (server.emby) "Users/${server.userId}/Items/Resume" else "UserItems/Resume", "MediaTypes" to "Video", "Recursive" to "true", "Fields" to "$FIELDS,UserDataLastPlayedDate", "Limit" to "25").rows("Items").mapNotNull { o ->
             val state = o["UserData"] as? JsonObject ?: return@mapNotNull null
-            val at = state.text("LastPlayedDate")?.let { runCatching { java.time.OffsetDateTime.parse(it).toInstant().toEpochMilli() }.getOrNull() } ?: return@mapNotNull null
+            val at = date(state) ?: return@mapNotNull null
             val position = state.text("PlaybackPositionTicks")?.toLongOrNull()?.div(TICKS) ?: return@mapNotNull null
             val length = o.text("RunTimeTicks")?.toLongOrNull()?.div(TICKS) ?: return@mapNotNull null
             if (o.text("Type") != "Episode") return@mapNotNull title(o)?.let { Watching(it, null, "", position, length, at) }
@@ -267,6 +269,25 @@ class ServerSource(val server: SavedServer, private val client: AddonClient, pri
             val episode = Episode(emptyList(), "", o.text("ParentIndexNumber")?.toIntOrNull() ?: return@mapNotNull null, o.text("IndexNumber")?.toIntOrNull() ?: return@mapNotNull null)
             val title = Title("series", o.text("SeriesName").orEmpty(), listOf(Ref(key, show)), poster = picture(show, "Primary", o.text("SeriesPrimaryImageTag"), 400))
             Watching(title, episode.key, episode.label, position, length, at)
+        }
+    }
+
+    private fun date(state: JsonObject) = state.text("LastPlayedDate")?.let { runCatching { java.time.OffsetDateTime.parse(it).toInstant().toEpochMilli() }.getOrNull() }
+
+    override suspend fun mark(title: Title, episodes: List<Episode>, watched: Boolean) {
+        val ids = episodes.mapNotNull { e -> e.refs.firstOrNull { it.source == key }?.id }
+        if (ids.isEmpty()) return
+        doing(Step.PROGRESS, title.type) {
+            val old = "Users/${server.userId}/PlayedItems"
+            ids.forEach { id ->
+                val body = if (watched) "" else null
+                if (server.emby) send("$old/$id", body, delete = !watched)
+                else try { send("UserPlayedItems/$id?userId=${enc(server.userId)}", body, delete = !watched) } catch (e: SourceException) {
+                    // Older ones only know the other address.
+                    if (e.code != 404) throw e
+                    send("$old/$id", body, delete = !watched)
+                }
+            }
         }
     }
 

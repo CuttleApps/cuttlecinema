@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -16,6 +17,8 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.longClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.shoalapps.cuttlecinema.player.Track
@@ -98,6 +101,7 @@ class WatchTest {
             "/nuvio/rest/v1/rpc/sync_pull_library" to """[{"content_id":"tt2","content_type":"movie","name":"Low Water"}]""",
             "/nuvio/rest/v1/rpc/sync_pull_watch_progress" to """[{"content_id":"tt0000009","content_type":"series","season":1,"episode":1,"position":39000,"duration":40000,"last_watched":2},
                 {"content_id":"tt2","content_type":"movie","position":15000,"duration":40000,"last_watched":1}]""",
+            "/nuvio/rest/v1/rpc/sync_pull_watched_items" to """[{"content_id":"tt0000010","content_type":"series","season":1,"episode":2,"watched_at":1}]""",
             "/nuvio/rest/v1/rpc/sync_pull_profile_settings_blob" to """[{"settings_json":{"subtitle_language":"en"}}]""",
             "/home/System/Info/Public" to """{"ServerName":"The shed","Version":"12.1.0","ProductName":"Jellyfin Server","Id":"s1"}""",
             "/home/QuickConnect/Enabled" to "true",
@@ -119,7 +123,7 @@ class WatchTest {
                     silent -> MockResponse().setResponseCode(503)
                     // Only for whoever is signed in, so the player has to say so too.
                     path.startsWith("/home/Videos/f1/stream") -> if ("shed-token" in request.getHeader("Authorization").orEmpty()) video(request) else MockResponse().setResponseCode(401)
-                    path.startsWith("/home/Sessions/Playing") || path.endsWith("/sync_push_watch_progress") -> MockResponse().setResponseCode(204)
+                    path.startsWith("/home/Sessions/Playing") || path.endsWith("/sync_push_watch_progress") || path.endsWith("/sync_push_watched_items") -> MockResponse().setResponseCode(204)
                     path.startsWith("/home/Items/f1/PlaybackInfo") -> json("""{"PlaySessionId":"p1"}""")
                     path.startsWith("/home/UserItems/Resume") -> json("""{"Items":[]}""")
                     path.startsWith("/home/Items?") -> json("""{"Items":[{"Id":"f1","Name":"Boathouse","Type":"Movie","ProductionYear":2019,"Overview":"Two brothers mend a boat.",
@@ -146,6 +150,7 @@ class WatchTest {
             AppGraph.store.sources.value.forEach { AppGraph.store.removeSource(it.source.key) }
             AppGraph.store.watching.value.forEach { AppGraph.store.forget(it.title) }
             AppGraph.store.forgetChoices()
+            AppGraph.store.forgetSeen()
         }
         kotlinx.coroutines.runBlocking { AppGraph.sounds.clear() }
         // It complains about the answer it is still holding back.
@@ -429,6 +434,42 @@ class WatchTest {
         compose.waitUntil(30_000) { player.episode?.number == 2 && player.playing?.name == "Episode two" && player.firstFrame }
     }
 
+    @Test fun holdingAnEpisodeGivesItsOptions() {
+        addBoth()
+        compose.onNodeWithTag("shelves").performScrollToNode(hasText("New shows"))
+        waitFor("Deep Quay")
+        compose.onNodeWithText("Deep Quay").performClick()
+        waitFor("Part 1")
+        val title = player.title!!
+        fun watched() = io.github.shoalapps.cuttlecinema.data.SeenList.watched(AppGraph.store.seen.value, title)
+        fun hold(name: String, option: String) {
+            compose.onNode(hasTestTag("episodes")).performScrollToNode(hasText(name))
+            compose.onNode(hasTestTag("episode") and hasText(name)).performTouchInput { longClick() }
+            compose.waitUntilAtLeastOneExists(hasTestTag("episode-menu"), 5_000)
+            waitFor(option)
+            if (option == "Mark all before") shot("19-episode-menu")
+            compose.onNode(hasText(option, substring = true) and hasAnyAncestor(hasTestTag("episode-menu"))).performClick()
+            compose.waitUntil(5_000) { compose.onAllNodesWithTag("episode-menu").fetchSemanticsNodes().isEmpty() }
+        }
+        hold("Part 3", "Mark all before")
+        compose.waitUntil(5_000) { watched() == setOf("1:1", "1:2") }
+        assertEquals("1:3", AppGraph.store.watching.value.single().episodeKey)
+        hold("Part 2", "Mark as unwatched")
+        compose.waitUntil(5_000) { watched() == setOf("1:1") }
+        assertEquals("1:2", AppGraph.store.watching.value.single().episodeKey)
+        compose.onAllNodesWithTag("watched", useUnmergedTree = true).fetchSemanticsNodes().let { assertTrue("${it.size}", it.size <= 1) }
+        shot("20-watched")
+        hold("Part 2", "Mark season 1 as watched")
+        compose.waitUntil(5_000) { watched().size == 3 }
+        assertEquals(0, AppGraph.store.watching.value.size)
+        hold("Part 1", "Play")
+        compose.waitUntil(30_000) { player.episode?.number == 1 && player.firstFrame && player.positionMs >= 12_000 }
+        instrumentation.runOnMainSync { player.pause() }
+        hold("Part 1", "Play from the start")
+        compose.waitUntil(20_000) { player.isPlaying && player.positionMs in 1_000..9_000 }
+        instrumentation.runOnMainSync { player.close() }
+    }
+
     /** Nobody has timed these. The first two share an opening, at different times, and the third has a new one. */
     @Test fun anOpeningPlaysOnceAndIsThenSkippedByItsSound() {
         addBoth()
@@ -538,6 +579,7 @@ class WatchTest {
         // The finished episode leads to the next one, and the film can be carried on with.
         assertEquals(listOf("1:2" to true, null to false), AppGraph.store.watching.value.map { it.episodeKey to it.isNext })
         assertEquals(listOf("Low Water"), AppGraph.nuvio.library.map { it.name })
+        assertEquals(setOf("1:2"), io.github.shoalapps.cuttlecinema.data.SeenList.watched(AppGraph.store.seen.value, io.github.shoalapps.cuttlecinema.data.Title("series", "Deep Quay", emptyList(), imdb = "tt0000010")))
         // What's watched here goes back, and that's the only thing that's ever written there.
         instrumentation.runOnMainSync { player.open(AppGraph.store.watching.value.first().title); player.playFirst() }
         // The player remembers its last position until a new film has opened.

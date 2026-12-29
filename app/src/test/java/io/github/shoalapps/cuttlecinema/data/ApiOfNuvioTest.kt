@@ -101,4 +101,15 @@ class ApiOfNuvioTest {
         assertEquals("/rest/v1/rpc/sync_push_watch_progress", sent.path)
         assertEquals("""{"p_profile_id":2,"p_entries":[{"content_id":"tt9","content_type":"series","video_id":"v","season":1,"episode":2,"position":1,"duration":2,"last_watched":5}]}""", sent.body.readUtf8())
     }
+
+    @Test fun marksGoBothWaysAndNothingIsTakenAway() = runBlocking {
+        answer("""[{"content_id":"tt9","content_type":"series","season":1,"episode":2,"watched_at":70},{"content_id":"tt5","content_type":"movie","watched_at":60},{"content_id":"tt9","content_type":"series","season":1,"episode":1,"watched_at":40}]""")
+        assertEquals(listOf(NuvioSeen("tt9", 1, 2, 70)), api.history(session, 2, 50))
+        assertEquals("""{"p_profile_id":2,"p_page":1,"p_page_size":500}""", server.takeRequest().body.readUtf8())
+        answer("", 204)
+        api.pushHistory(session, 2, listOf(NuvioSeen("tt9", 1, 3, 80, "Quay")))
+        val sent = server.takeRequest()
+        assertEquals("/rest/v1/rpc/sync_push_watched_items", sent.path)
+        assertEquals("""{"p_profile_id":2,"p_items":[{"content_id":"tt9","content_type":"series","title":"Quay","season":1,"episode":3,"watched_at":80}]}""", sent.body.readUtf8())
+    }
 }

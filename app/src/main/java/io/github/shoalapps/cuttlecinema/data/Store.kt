@@ -72,6 +72,29 @@ class Store(context: Context, private val client: AddonClient, private val log: 
     /** The sound and subtitles picked for each show and film. */
     val choices: StateFlow<List<Choice>> = _choices
 
+    private val _seen = MutableStateFlow(read<List<SeenShow>>(sourcePrefs.getString("seen", null)) ?: emptyList())
+    /** Which episodes have been watched, whether or not they were watched here. */
+    val seen: StateFlow<List<SeenShow>> = _seen
+
+    fun mergeSeen(shows: List<SeenShow>) {
+        val next = shows.fold(_seen.value) { list, show -> SeenList.merge(list, show.title, show.marks) }
+        if (next == _seen.value) return
+        _seen.value = next
+        sourcePrefs.edit().putString("seen", json.encodeToString(next)).apply()
+    }
+
+    fun forgetSeen() {
+        _seen.value = emptyList()
+        sourcePrefs.edit().remove("seen").apply()
+    }
+
+    fun markSeen(title: Title, episodes: Collection<String>, on: Boolean) {
+        val known = SeenList.marks(_seen.value, title)
+        val now = System.currentTimeMillis()
+        // Only what changes, as this is asked for again and again near the end of an episode.
+        mergeSeen(listOf(SeenShow(title, episodes.filter { (known[it]?.on == true) != on }.associateWith { SeenMark(on, now) })))
+    }
+
     private inline fun <reified T> read(text: String?): T? = text?.let { runCatching { json.decodeFromString<T>(it) }.getOrNull() }
 
     private fun entries() = saved.mapNotNull { s ->

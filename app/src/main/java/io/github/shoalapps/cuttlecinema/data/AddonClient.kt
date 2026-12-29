@@ -34,11 +34,11 @@ class AddonClient(http: OkHttpClient) {
         return answer.text
     }
 
-    /** Sends [json] when there is some. Throws only when no answer came. */
-    suspend fun ask(url: String, headers: Map<String, String> = emptyMap(), json: String? = null): Answer {
+    /** Sends [json] when there is some, or asks for something to be taken away with [delete]. Throws only when no answer came. */
+    suspend fun ask(url: String, headers: Map<String, String> = emptyMap(), json: String? = null, delete: Boolean = false): Answer {
         val request = runCatching {
             Request.Builder().url(url).header("Accept", "application/json").header("User-Agent", "CuttleCinema")
-                .apply { headers.forEach { (k, v) -> header(k, v) }; json?.let { post(it.toRequestBody("application/json".toMediaType())) } }.build()
+                .apply { headers.forEach { (k, v) -> header(k, v) }; json?.let { post(it.toRequestBody("application/json".toMediaType())) }; if (delete) delete() }.build()
         }
             .getOrElse { throw SourceException("This isn't a link the app can open.", Fault.BAD_LINK) }
         return withContext(Dispatchers.IO) {
