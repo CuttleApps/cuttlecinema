@@ -1,6 +1,7 @@
 package io.github.shoalapps.cuttlecinema.skip
 
 import io.github.shoalapps.cuttlecinema.data.Skip
+import io.github.shoalapps.cuttlecinema.data.replaces
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
@@ -42,7 +43,7 @@ class SoundRecords(private val dir: File) {
             dir.mkdirs()
             val part = File(dir, "new.part")
             DataOutputStream(part.outputStream().buffered()).use { write(it, all) }
-            if (!part.renameTo(file)) part.delete()
+            if (!part.replaces(file)) part.delete()
             val files = dir.listFiles().orEmpty()
             if (files.size > SHOWS) files.sortedBy { it.lastModified() }.take(files.size - SHOWS).forEach { it.delete() }
         }

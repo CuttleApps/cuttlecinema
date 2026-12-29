@@ -70,6 +70,8 @@ jobs:
           cd desktop/build/compose/binaries/main/app
           case "$RUNNER_OS" in
             Linux) sudo apt-get purge -yq libmpv2 >/dev/null; sudo apt-get autoremove -yq >/dev/null
+                   # Every desktop has these.
+                   sudo apt-get install -yq --no-install-recommends libegl1 libgl1 libgbm1 libasound2t64 libfontconfig1 xvfb >/dev/null
                    xvfb-run -a CuttleCinema/bin/CuttleCinema --check "$film" "$GITHUB_WORKSPACE/check" || true ;;
             macOS) CuttleCinema.app/Contents/MacOS/CuttleCinema --check "$film" "$GITHUB_WORKSPACE/check" || true ;;
             Windows) powershell -Command "Start-Process -Wait -FilePath CuttleCinema/CuttleCinema.exe -ArgumentList '--check','$(cygpath -w "$film")','$(cygpath -w "$GITHUB_WORKSPACE/check")'" ;;

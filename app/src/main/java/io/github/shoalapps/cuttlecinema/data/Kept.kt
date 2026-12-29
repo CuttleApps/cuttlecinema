@@ -35,7 +35,7 @@ class Kept(private val dir: File) {
             dir.mkdirs()
             val part = File.createTempFile("new", null, dir)
             part.writeText(text)
-            if (!part.renameTo(file(key))) part.delete()
+            if (!part.replaces(file(key))) part.delete()
             val all = dir.listFiles().orEmpty()
             if (all.size > KEEP) all.sortedBy { it.lastModified() }.take(all.size - KEEP * 3 / 4).forEach { it.delete() }
         }
