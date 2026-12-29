@@ -84,6 +84,10 @@ class WatchTest {
             "/nuvio/rest/v1/rpc/sync_pull_watch_progress" to """[{"content_id":"tt0000009","content_type":"series","season":1,"episode":1,"position":39000,"duration":40000,"last_watched":2},
                 {"content_id":"tt2","content_type":"movie","position":15000,"duration":40000,"last_watched":1}]""",
             "/nuvio/rest/v1/rpc/sync_pull_profile_settings_blob" to """[{"settings_json":{"subtitle_language":"en"}}]""",
+            "/home/System/Info/Public" to """{"ServerName":"The shed","Version":"12.1.0","ProductName":"Jellyfin Server","Id":"s1"}""",
+            "/home/QuickConnect/Enabled" to "true",
+            "/home/Users/AuthenticateByName" to """{"AccessToken":"shed-token","User":{"Id":"u1","Name":"sam"}}""",
+            "/home/UserViews?userId=u1" to """{"Items":[{"Id":"l1","Name":"Shed films","CollectionType":"movies"},{"Id":"l2","Name":"Songs","CollectionType":"music"}]}""",
             "/beta/manifest.json" to """{"id":"beta","name":"Beta","version":"2.0.0","description":"","types":["movie"],"resources":["catalog","meta",{"name":"stream","types":["movie"],"idPrefixes":["lib:"]}],
                 "catalogs":[{"type":"movie","id":"slow","name":"Slow shelf"},{"type":"movie","id":"broken","name":"Broken shelf"},{"type":"movie","id":"find","name":"Find","extra":[{"name":"search","isRequired":true}]}]}""",
             "/beta/catalog/movie/find/search=tide.json" to """{"metas":[{"id":"lib:1","imdb_id":"tt1","type":"movie","name":"Long Tide, The"}]}""",
@@ -95,6 +99,10 @@ class WatchTest {
                 val path = request.path.orEmpty()
                 return when {
                     path == "/film.mkv" -> video(request)
+                    // Only for whoever is signed in, so the player has to say so too.
+                    path.startsWith("/home/Videos/f1/stream") -> if ("shed-token" in request.getHeader("Authorization").orEmpty()) video(request) else MockResponse().setResponseCode(401)
+                    path.startsWith("/home/Items?") -> json("""{"Items":[{"Id":"f1","Name":"Boathouse","Type":"Movie","ProductionYear":2019,"Overview":"Two brothers mend a boat.",
+                        "MediaSources":[{"Id":"m1","Name":"The good copy","Size":2500000,"MediaStreams":[{"Type":"Video","Codec":"hevc","Width":640,"Height":360}]}]}],"TotalRecordCount":1}""")
                     path == "/beta/catalog/movie/slow.json" -> json("""{"metas":[]}""").setHeadersDelay(30, TimeUnit.SECONDS)
                     path in answers -> json(answers.getValue(path))
                     else -> MockResponse().setResponseCode(if ("broken" in path) 500 else 404)
@@ -103,7 +111,9 @@ class WatchTest {
         }
         AppGraph.nuvioApi.base = server.url("/nuvio").toString()
         AppGraph.skipTimes.base = server.url("/skips").toString()
-        instrumentation.uiAutomation.executeShellCommand("settings put secure immersive_mode_confirmations confirmed").close()
+        shell("settings put secure immersive_mode_confirmations confirmed")
+        // Its offer to save a password would stay in front of the app for the rest of the tests.
+        shell("settings put secure autofill_service null")
         instrumentation.uiAutomation.grantRuntimePermission(instrumentation.targetContext.packageName, "android.permission.POST_NOTIFICATIONS")
     }
 
@@ -119,6 +129,9 @@ class WatchTest {
         runCatching { server.shutdown() }
         seeder?.stop()
     }
+
+    private fun shell(command: String) =
+        android.os.ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command)).bufferedReader().use { it.readText() }
 
     private fun shot(name: String) {
         compose.waitForIdle()
@@ -145,7 +158,9 @@ class WatchTest {
         shot("no-picture")
         var state = ""
         instrumentation.runOnMainSync { state = player.player.describePicture() }
-        throw AssertionError("No picture: $what ($state)")
+        // Something of the phone's own can be in front.
+        val front = shell("dumpsys window").lines().filter { "mCurrentFocus" in it || "mFocusedApp" in it }.joinToString { it.trim() }
+        throw AssertionError("No picture: $what ($state) in front: $front")
     }
 
     /** In and out of full screen, and into the mini player, without the player starting its picture again or stopping to load. */
@@ -337,6 +352,36 @@ class WatchTest {
         compose.waitUntilAtLeastOneExists(hasTestTag("shelves"), 10_000)
         compose.onNodeWithTag("shelves").performScrollToNode(hasTestTag("next-up"))
         compose.onNodeWithTag("next-up").assertIsDisplayed()
+    }
+
+    @Test fun aMediaServerCanBeSignedInToAndPlays() {
+        waitFor("Bring your own films")
+        compose.onNodeWithText("Add a source").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("add-server"), 5_000)
+        compose.onNodeWithTag("add-server").performClick()
+        compose.waitUntilAtLeastOneExists(hasTestTag("server-address"), 5_000)
+        // As it would be typed, without the "http".
+        compose.onNodeWithTag("server-address").performTextInput(server.url("/home").toString().removePrefix("http://"))
+        compose.onNodeWithTag("server-address").performImeAction()
+        waitFor("The shed")
+        shot("19-server")
+        compose.onNodeWithTag("server-name").performTextInput("sam")
+        compose.onNodeWithTag("server-password").performTextInput("hunter2")
+        compose.onNodeWithTag("server-password").performImeAction()
+        compose.waitUntil(10_000) { AppGraph.store.sources.value.singleOrNull()?.source?.name == "The shed" }
+        assertEquals(listOf("Shed films"), AppGraph.store.sources.value.single().source.categories.map { it.name })
+        waitFor("Home")
+        compose.onNodeWithText("Home").performClick()
+        waitFor("Boathouse")
+        compose.onNodeWithText("Boathouse").performClick()
+        waitFor("The good copy")
+        shot("20-server-film")
+        instrumentation.runOnMainSync { player.playFirst() }
+        compose.waitUntil(20_000) { player.positionMs > 1_000 }
+        waitForPicture("from a media server")
+        val kept = File(instrumentation.targetContext.dataDir, "shared_prefs").listFiles().orEmpty()
+        assertTrue(kept.none { "hunter2" in it.readText() })
+        assertTrue("shed" !in AppGraph.log.text("", AppGraph.store.sources.value.map { it.source }).lowercase())
     }
 
     @Test fun nuvioBringsOverWhatIsThere() {

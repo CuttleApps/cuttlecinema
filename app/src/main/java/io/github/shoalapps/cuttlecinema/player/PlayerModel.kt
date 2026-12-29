@@ -429,8 +429,8 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
 
     /** Why nothing was asked for streams. */
     val noStreams get() =
-        if (store.sources.value.none { it.source.hasStreams }) "None of your add-ons give streams. They only have lists, descriptions or subtitles, so add one that gives streams too."
-        else "None of your add-ons that give streams cover this one."
+        if (store.sources.value.none { it.source.hasStreams }) "None of your sources give streams. They only have lists, descriptions or subtitles, so add one that gives streams too."
+        else "None of your sources that give streams cover this one."
 
     fun retry(entry: SourceVersions) {
         versions = versions.filterNot { it.source.key == entry.source.key }

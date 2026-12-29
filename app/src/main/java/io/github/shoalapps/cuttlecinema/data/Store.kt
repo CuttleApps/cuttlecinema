@@ -33,7 +33,7 @@ data class Settings(
     val torrentNoticeRead: Boolean = false,
 )
 
-/** A source as it's kept. [kind] is here for the kinds still to come. */
+/** A source as it's kept: an add-on with its manifest, or a media server ("server") with its [SavedServer]. */
 @Serializable
 private data class SavedSource(val base: String, val manifest: String, val hidden: Set<String> = emptySet(), val kind: String = "addon")
 
@@ -58,8 +58,15 @@ class Store(context: Context, private val client: AddonClient, private val log: 
 
     private inline fun <reified T> read(text: String?): T? = text?.let { runCatching { json.decodeFromString<T>(it) }.getOrNull() }
 
-    private fun entries() = saved.filter { it.kind == "addon" }.mapNotNull { s ->
-        runCatching { SourceEntry(AddonSource(AddonParser.manifest(s.base, s.manifest), client, log), s.hidden) }.getOrNull()
+    private fun entries() = saved.mapNotNull { s ->
+        runCatching {
+            val source = when (s.kind) {
+                "addon" -> AddonSource(AddonParser.manifest(s.base, s.manifest), client, log)
+                "server" -> ServerSource(json.decodeFromString<SavedServer>(s.manifest), client, log)
+                else -> return@mapNotNull null
+            }
+            SourceEntry(source, s.hidden)
+        }.getOrNull()
     }
 
     fun updateSettings(change: (Settings) -> Settings) {
@@ -68,8 +75,13 @@ class Store(context: Context, private val client: AddonClient, private val log: 
     }
 
     /** Adds an add-on at the end, or brings the one at the same address up to date. */
-    fun saveAddon(base: String, manifest: String) =
-        saveSources(if (saved.any { it.base == base }) saved.map { if (it.base == base) it.copy(manifest = manifest) else it } else saved + SavedSource(base, manifest))
+    fun saveAddon(base: String, manifest: String) = save(SavedSource(base, manifest))
+
+    /** The same for a media server, which is one source for each person signed in to it. */
+    fun saveServer(server: SavedServer) = save(SavedSource(server.key, json.encodeToString(server), kind = "server"))
+
+    private fun save(new: SavedSource) =
+        saveSources(if (saved.any { it.base == new.base }) saved.map { if (it.base == new.base) it.copy(manifest = new.manifest) else it } else saved + new)
 
     fun removeSource(key: String) = saveSources(saved.filter { it.base != key })
 

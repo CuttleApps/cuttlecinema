@@ -4,12 +4,14 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 /** What was being done when something went wrong. */
 enum class Step(val words: String) {
     ADDING("reading the add-on itself"),
+    SIGNING_IN("signing in to a media server"),
     LISTS("loading a list"),
     SEARCH("searching"),
     DETAILS("getting a description"),
@@ -34,6 +36,8 @@ enum class Fault(val words: String) {
     WEB_PAGE("it sent a web page instead of an answer"),
     UNREADABLE("it sent something the app can't read"),
     NOT_AN_ADDON("it answered, but not as an add-on"),
+    NOT_A_SERVER("it answered, but not as a media server"),
+    SIGNED_OUT("it wants you to sign in again"),
     PLUGIN("it's a Nuvio plugin, not an add-on"),
     NOTHING_SENT("it had nothing"),
     OTHER_IDS("it wasn't asked, because it finds titles by ids the others don't give"),
@@ -159,5 +163,22 @@ class ErrorLog(private val file: File?, private val now: () -> Long = System::cu
         val IMDB = Regex("tt\\d+")
         val ID_KINDS = setOf("imdb", "tmdb", "tvdb", "kitsu", "mal", "anilist", "anidb", "trakt", "tvmaze", "simkl")
         val KINDS = setOf("movie", "series", "tv", "channel", "anime")
+    }
+}
+
+/** Does [work], and logs it if it fails. A fault of the app's own is reported like any other, not as a crash. */
+internal suspend fun <T> noting(log: ErrorLog, key: String, step: Step, type: String?, work: suspend () -> T): T {
+    val start = System.nanoTime()
+    fun ms() = (System.nanoTime() - start) / 1_000_000
+    try {
+        return work()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: SourceException) {
+        log.failed(key, step, type, e.fault, e.code, ms())
+        throw e
+    } catch (e: Exception) {
+        log.failed(key, step, type, Fault.UNEXPECTED, null, ms(), e)
+        throw SourceException("Something went wrong in the app. The error log in Settings has the details.", Fault.UNEXPECTED)
     }
 }
