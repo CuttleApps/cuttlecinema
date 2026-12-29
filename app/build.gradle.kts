@@ -85,6 +85,7 @@ android {
 dependencies {
     implementation("io.github.shoalapps.common:shoal-ui:$shoalCommon")
     implementation("io.github.shoalapps.common:shoal-expressive:$shoalCommon")
+    implementation("io.github.shoalapps.common:shoal-player:$shoalCommon")
 
     // Jetpack Compose + Material 3 Expressive, at CuttleTube's versions
     implementation(platform("androidx.compose:compose-bom:2026.09.00"))
@@ -126,5 +127,6 @@ dependencies {
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("com.squareup.okhttp3:mockwebserver:4.12.1")
+    androidTestImplementation("com.squareup.okhttp3:okhttp-tls:4.12.1")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 }

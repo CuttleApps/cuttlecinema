@@ -58,7 +58,8 @@ private class SessionPlayer(private val model: PlayerModel) : SimpleBasePlayer(L
     override fun getState(): State {
         val state = State.Builder().setAvailableCommands(commands).setSeekBackIncrementMs(10_000).setSeekForwardIncrementMs(10_000)
         val title = model.title
-        if (title == null || !model.started) return state.setPlaybackState(STATE_IDLE).build()
+        // On a TV, the notification for that has the buttons.
+        if (title == null || !model.started || model.onTv) return state.setPlaybackState(STATE_IDLE).build()
         val metadata = MediaMetadata.Builder()
             .setTitle(model.episode?.let { listOf(it.label, it.title).filter(String::isNotBlank).joinToString(" · ") } ?: title.name)
             .setArtist(if (model.episode != null) title.name else title.releaseInfo)
