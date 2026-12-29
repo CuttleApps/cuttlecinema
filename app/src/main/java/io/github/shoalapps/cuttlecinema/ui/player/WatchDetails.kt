@@ -62,6 +62,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.shoalapps.common.ui.LocalisedIcon as Icon
 import io.github.shoalapps.common.ui.LocalisedText as Text
+import io.github.shoalapps.cuttlecinema.data.Episode
 import io.github.shoalapps.cuttlecinema.data.Title
 import io.github.shoalapps.cuttlecinema.data.Version
 import io.github.shoalapps.cuttlecinema.player.PlayerModel
@@ -272,6 +273,28 @@ private fun VersionRow(version: Version, from: String, playing: Boolean, onPlay:
     }
 }
 
+/** The episode after this one, to go on to with one tap. */
+@Composable
+private fun NextUp(next: Episode, onPlay: () -> Unit) {
+    val press = remember { MutableInteractionSource() }
+    Surface(
+        onClick = onPlay,
+        interactionSource = press,
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).pressScale(press).testTag("next-episode"),
+    ) {
+        Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Picture(next.thumbnail, next.label, Modifier.width(112.dp).aspectRatio(16f / 9f))
+            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                Text("Next up", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                Text(listOf(next.label, next.title).filter(String::isNotBlank).joinToString(" · "), localise = false, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+            Icon(Icons.Rounded.PlayArrow, "Play", tint = MaterialTheme.colorScheme.primary)
+        }
+    }
+}
+
 /** A row of episodes, a season at a time. */
 @Composable
 private fun Episodes(vm: PlayerModel, onChosen: () -> Unit) {
@@ -284,6 +307,7 @@ private fun Episodes(vm: PlayerModel, onChosen: () -> Unit) {
         state.scrollToItem(at.coerceAtLeast(0))
     }
     Column {
+        vm.nextEpisode?.let { next -> NextUp(next) { vm.choose(next); vm.playFirst() } }
         if (seasons.size > 1) Text("Seasons", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp))
         if (seasons.size > 1) LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(seasons) { s ->

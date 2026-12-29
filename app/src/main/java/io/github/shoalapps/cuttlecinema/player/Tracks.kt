@@ -1,5 +1,6 @@
 package io.github.shoalapps.cuttlecinema.player
 
+import io.github.shoalapps.cuttlecinema.data.SubtitleLink
 import java.util.Locale
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -8,7 +9,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 /** A sound or subtitle track in what's playing, as mpv numbers them. */
-data class Track(val id: Int, val kind: Kind, val label: String, val selected: Boolean) {
+data class Track(val id: Int, val kind: Kind, val label: String, val selected: Boolean, val language: String? = null, val forced: Boolean = false) {
     enum class Kind { VIDEO, AUDIO, SUBTITLES }
 }
 
@@ -35,8 +36,22 @@ object Tracks {
                 if (kind == Track.Kind.AUDIO) listOfNotNull(codec, channels).joinToString(" ").ifEmpty { null } else null,
                 "Forced".takeIf { value("forced") == "true" },
             ).distinct().joinToString(" · ").ifEmpty { "Track $id" }
-            Track(id, kind, label, value("selected") == "true")
+            Track(id, kind, label, value("selected") == "true", Languages.code(value("lang")), value("forced") == "true")
         }
+    }
+
+    sealed interface Add {
+        /** The file has what was asked for, or the sound makes it unnecessary. */
+        data object Nothing : Add
+        data object NotYet : Add
+        data class One(val link: SubtitleLink) : Add
+    }
+
+    fun subtitlesToAdd(tracks: List<Track>, links: List<SubtitleLink>, wishes: MpvEngine.Wishes): Add {
+        val want = wishes.subtitles
+        if (tracks.any { it.kind == Track.Kind.SUBTITLES && it.language == want && !it.forced }) return Add.Nothing
+        if (wishes.mode == 1 && tracks.any { it.kind == Track.Kind.AUDIO && it.selected && it.language == want }) return Add.Nothing
+        return links.firstOrNull { Languages.code(it.lang) == want }?.let { Add.One(it) } ?: Add.NotYet
     }
 
     /** "eng", "en" and "en-GB" as "English"; anything unknown as it was written. */

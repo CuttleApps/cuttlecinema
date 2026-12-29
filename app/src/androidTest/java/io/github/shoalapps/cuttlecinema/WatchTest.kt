@@ -318,6 +318,15 @@ class WatchTest {
         instrumentation.runOnMainSync { player.seekTo(37_000) }
         compose.waitUntil(30_000) { player.episode?.number == 2 && player.playing?.name == "Episode two" && player.firstFrame && player.positionMs in 1_000..20_000 }
         assertEquals(null, player.error)
+        // Finishing one puts the next on Home, before any of it has been watched.
+        instrumentation.runOnMainSync { player.choose(player.episodes.first()); player.playFirst() }
+        compose.waitUntil(30_000) { player.episode?.number == 1 && player.firstFrame }
+        instrumentation.runOnMainSync { player.seekTo(39_000); player.close() }
+        assertEquals("1:2" to true, AppGraph.store.watching.value.single().let { it.episodeKey to it.isNext })
+        // Home is still scrolled down to the show, and the row is near the top.
+        compose.waitUntilAtLeastOneExists(hasTestTag("shelves"), 10_000)
+        compose.onNodeWithTag("shelves").performScrollToNode(hasTestTag("next-up"))
+        compose.onNodeWithTag("next-up").assertIsDisplayed()
     }
 
     @Test fun searchMergesEverySource() {

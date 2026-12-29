@@ -10,6 +10,7 @@ import androidx.compose.runtime.setValue
 import io.github.shoalapps.cuttlecinema.data.Alike
 import io.github.shoalapps.cuttlecinema.data.SourceException
 import io.github.shoalapps.cuttlecinema.data.Episode
+import io.github.shoalapps.cuttlecinema.data.Episodes
 import io.github.shoalapps.cuttlecinema.data.ErrorLog
 import io.github.shoalapps.cuttlecinema.data.Fault
 import io.github.shoalapps.cuttlecinema.data.Merge
@@ -24,6 +25,8 @@ import io.github.shoalapps.cuttlecinema.data.TitlePage
 import io.github.shoalapps.cuttlecinema.data.Version
 import io.github.shoalapps.cuttlecinema.data.Watching
 import io.github.shoalapps.cuttlecinema.torrent.TorrentEngine
+import io.github.shoalapps.cuttlecinema.data.WatchList
+import java.time.LocalDate
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -137,7 +140,7 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
                 stopping?.join()
                 val address = torrents.open(version.url, version.fileIndex, version.filename)
                 findingTorrent = false
-                player.play(address, emptyMap(), at)
+                player.play(address, emptyMap(), at, wishes())
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -270,14 +273,14 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
             val done = title
             choose(next)
             // Only its credits were left, so it isn't something to carry on with.
-            done?.let(store::forget)
+            done?.let { moveOn(it, next) }
             playFirst()
         } else {
             player.seekTo(what.endMs?.coerceAtMost(durationMs) ?: durationMs, exact = true)
         }
     }
 
-    val resume: Watching? get() = title?.let { store.position(it, episodeKey) }
+    val resume: Watching? get() = title?.let { store.position(it, episodeKey) }?.takeIf { !it.isNext }
 
     /** The picture shown where the video will be. */
     val artwork get() = episode?.thumbnail ?: title?.let { it.background ?: it.poster }
@@ -346,7 +349,10 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
         findVersions()
     }
 
-    val nextEpisode: Episode? get() = episode?.let { now -> episodes.getOrNull(episodes.indexOf(now) + 1) }
+    val nextEpisode: Episode? get() = episode?.let { Episodes.after(it, episodes, LocalDate.now().toString()) }
+
+    /** Done with this episode: the next one is lined up on Home, or the show is over for now. */
+    private fun moveOn(title: Title, next: Episode?) = if (next != null) store.nextUp(title, next) else store.forget(title)
 
     private fun clearVersions() {
         versionJobs.values.forEach { it.cancel() }
@@ -465,9 +471,11 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
         subtitles = next.subtitles
         if (next.torrent) letTorrentGo() else stopTorrent()
         torrentProblem = null
-        if (next.torrent) playTorrent(next, at) else player.play(next.url, next.headers, at)
+        if (next.torrent) playTorrent(next, at) else player.play(next.url, next.headers, at, wishes())
         subtitleJob?.cancel()
+        subtitlesPicked = false
         subtitleJob = scope.launch {
+            launch { findSubtitles() }
             store.sources.value.forEach { (source) ->
                 launch {
                     try { subtitles = (subtitles + source.subtitles(title, episode, next)).distinctBy { it.url } } catch (e: SourceException) { }
@@ -515,12 +523,35 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
     }
 
     fun selectAudio(track: Track) = player.selectAudio(track.id)
-    fun selectSubtitles(track: Track?) = player.selectSubtitles(track?.id)
-    fun addSubtitles(link: SubtitleLink) = player.addSubtitles(link.url, Tracks.languageName(link.lang))
+    fun selectSubtitles(track: Track?) { subtitlesPicked = true; player.selectSubtitles(track?.id) }
+    fun addSubtitles(link: SubtitleLink) { subtitlesPicked = true; load(link) }
+    private fun load(link: SubtitleLink) = player.addSubtitles(link.url, Tracks.languageName(link.lang))
+
+    private fun wishes() = store.settings.value.let { MpvEngine.Wishes(it.soundLanguage, it.subtitleLanguage, it.subtitles) }
+
+    /** Subtitles were chosen by hand, so they're left alone. */
+    private var subtitlesPicked = false
+
+    /** When the file has no subtitles in the language asked for, takes them from a source that does. */
+    private suspend fun findSubtitles() {
+        val wishes = wishes()
+        if (wishes.subtitles.isEmpty() || wishes.mode == 2) return
+        while (tracks.isEmpty()) delay(250)
+        // Sources can take a while, but subtitles that turn up much later would only surprise.
+        repeat(60) {
+            if (subtitlesPicked) return
+            when (val found = Tracks.subtitlesToAdd(tracks, subtitles, wishes)) {
+                is Tracks.Add.Nothing -> return
+                is Tracks.Add.One -> return load(found.link)
+                is Tracks.Add.NotYet -> delay(500)
+            }
+        }
+    }
 
     fun savePosition() {
         val title = title ?: return
         if (engine?.loaded != true) return
+        if (episodeKey != null && WatchList.finished(positionMs, durationMs)) return moveOn(title, nextEpisode)
         store.watched(Watching(title, episodeKey, episode?.label.orEmpty(), positionMs, durationMs))
     }
 
@@ -557,8 +588,9 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
     override fun onEnded() {
         finished = true
         saver?.cancel()
-        title?.let(store::forget)
-        val next = nextEpisode ?: return stopTorrent()
+        val next = nextEpisode
+        title?.let { moveOn(it, next) }
+        if (next == null) return stopTorrent()
         choose(next)
         if (store.settings.value.autoplayNext) playFirst()
     }

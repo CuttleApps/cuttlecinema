@@ -151,8 +151,9 @@ fun ShelvesScreen(
         ) {
             LazyColumn(Modifier.fillMaxSize().testTag("shelves"), state = listState, contentPadding = listPadding(LocalBottomPadding.current)) {
                 if (sources.isNotEmpty()) item(key = "chips") { SourceChips(sources, source, { picked = it }, onSources) }
-                val carryOn = watching.filter { type == null || it.title.type == type }
+                val (nextUp, carryOn) = watching.filter { type == null || it.title.type == type }.partition { it.isNext }
                 if (source == null && carryOn.isNotEmpty()) item(key = "carry-on") { CarryOnRow(carryOn) { onTitle(it.title, it.episodeKey) } }
+                if (source == null && nextUp.isNotEmpty()) item(key = "next-up") { CarryOnRow(nextUp, next = true) { onTitle(it.title, it.episodeKey) } }
                 when {
                     sources.isEmpty() -> item(key = "empty") {
                         EmptyState(Icons.Rounded.Extension, "Bring your own films", "CuttleCinema comes with nothing to watch built in. Add a Stremio or Nuvio add-on and its films and shows appear here.") {
