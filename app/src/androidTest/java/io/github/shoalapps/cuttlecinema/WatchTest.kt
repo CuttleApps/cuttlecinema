@@ -305,6 +305,21 @@ class WatchTest {
         compose.waitUntil(30_000) { player.episode?.number == 2 && player.playing?.name == "Episode two" && player.firstFrame }
     }
 
+    @Test fun theNextEpisodePlaysWhenOneEnds() {
+        addBoth()
+        compose.onNodeWithTag("shelves").performScrollToNode(hasText("New shows"))
+        waitFor("Harbour Lights")
+        compose.onNodeWithText("Harbour Lights").performClick()
+        waitFor("Episode one")
+        instrumentation.runOnMainSync { player.playFirst() }
+        compose.waitUntil(30_000) { player.firstFrame && player.positionMs >= 1_000 }
+        // Long enough for the next one to be looked for before this one ends.
+        compose.waitUntil(20_000) { player.positionMs >= 12_000 }
+        instrumentation.runOnMainSync { player.seekTo(37_000) }
+        compose.waitUntil(30_000) { player.episode?.number == 2 && player.playing?.name == "Episode two" && player.firstFrame && player.positionMs in 1_000..20_000 }
+        assertEquals(null, player.error)
+    }
+
     @Test fun searchMergesEverySource() {
         addBoth()
         compose.onNode(androidx.compose.ui.test.hasContentDescription("Search")).performClick()

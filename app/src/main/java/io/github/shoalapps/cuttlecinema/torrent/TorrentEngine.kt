@@ -20,68 +20,80 @@ import org.libtorrent4j.Priority
 import org.libtorrent4j.SessionManager
 import org.libtorrent4j.SessionParams
 import org.libtorrent4j.SettingsPack
+import org.libtorrent4j.Sha1Hash
 import org.libtorrent4j.TorrentFlags
 import org.libtorrent4j.TorrentHandle
 import org.libtorrent4j.TorrentInfo
 import org.libtorrent4j.swig.settings_pack
 
 /**
- * Downloads one torrent at a time, in the order it's watched, and hands it to the player through an
- * address only this phone can reach. What it downloads goes in [dir] and is deleted when it stops,
- * and it uploads to other people for no longer than that.
+ * Downloads what's being watched, in the order it's watched, and hands it to the player through an
+ * address only this phone can reach. It can also have the start of what's next ready. What it downloads
+ * goes in [dir] and is deleted when it stops, and it uploads to other people for no longer than that.
  */
 class TorrentEngine(private val dir: File, private val settings: (SettingsPack) -> Unit = {}) {
     /** How it's going, for the player to show while waiting. */
     data class Progress(val people: Int, val bytesPerSecond: Long)
 
-    private class Open(val handle: TorrentHandle, val info: TorrentInfo, val index: Int, val file: File) {
+    /** One torrent, in a folder of its own. A season can be one torrent, with a file for each episode. */
+    private class Torrent(val hash: String, val handle: TorrentHandle, val folder: File, info: TorrentInfo) {
+        // Copied out, because libtorrent's own list goes when the torrent does, and reading it then ends the app.
+        val pieceLength = info.pieceLength()
+        val pieceCount = info.numPieces()
+        val files: List<TorrentFiles.Entry>
+        val offsets: List<Long>
+
+        init {
+            val all = info.files()
+            files = (0 until all.numFiles()).map { TorrentFiles.Entry(it, all.filePath(it), all.fileSize(it)) }
+            offsets = files.map { all.fileOffset(it.index) }
+        }
+
+        fun pieces(index: Int) = (offsets[index] / pieceLength).toInt()..((offsets[index] + maxOf(files[index].size, 1) - 1) / pieceLength).toInt()
+    }
+
+    private class Open(val torrent: Torrent, val index: Int) {
+        val handle get() = torrent.handle
+        val file = File(torrent.folder, torrent.files[index].path)
         @Volatile var closed = false
         /** Which request the player made last. Only that one decides what to fetch first. */
         @Volatile var latest = 0
-        val size = info.files().fileSize(index)
-        val offset = info.files().fileOffset(index)
-        fun piece(at: Long) = ((offset + at) / info.pieceLength()).toInt()
+        val size = torrent.files[index].size
+        val offset = torrent.offsets[index]
+        fun piece(at: Long) = ((offset + at) / torrent.pieceLength).toInt()
     }
 
     private val turn = Mutex()
     private var session: SessionManager? = null
-    @Volatile private var handle: TorrentHandle? = null
     @Volatile private var open: Open? = null
+    /** The next one, with only its start and end fetched. */
+    @Volatile private var ready: Open? = null
+    /** Being looked for, so it's known who shares it before anything else is. */
+    @Volatile private var finding: TorrentHandle? = null
     private var server: ServerSocket? = null
     /** Part of the address, so other apps on the phone can't guess it. */
     private val secret = UUID.randomUUID().toString()
 
-    val progress: Progress? get() = handle?.takeIf { it.isValid }?.status()?.let { Progress(it.numPeers(), it.downloadPayloadRate().toLong()) }
+    val progress: Progress? get() = (open?.handle ?: finding)?.takeIf { it.isValid }?.status()?.let { Progress(it.numPeers(), it.downloadPayloadRate().toLong()) }
+
+    /** Gets to know the network that people are found through, which takes a while the first time. */
+    suspend fun warmUp() = withContext(Dispatchers.IO) { turn.withLock { if (session == null) session = start() } }
 
     /** Finds [magnet]'s video and gives the address to play it from. [name] and [index] say which file, when it has several. */
     suspend fun open(magnet: String, index: Int? = null, name: String? = null): String = withContext(Dispatchers.IO) {
         turn.withLock {
-            close()
-            val session = session ?: start().also { session = it }
-            session.resume()
-            val hash = runCatching { AddTorrentParams.parseMagnetUri(magnet).infoHashes.best }.getOrNull() ?: throw SourceException("This torrent's link is broken. Try another stream.", Fault.BAD_LINK)
-            dir.mkdirs()
-            session.download(magnet, dir, TorrentFlags.SEQUENTIAL_DOWNLOAD)
-            var waited = 0
-            var ready = false
+            val hash = hash(magnet)
+            open?.closed = true
+            // The start may be here already, or the last episode came in the same torrent.
+            val known = listOfNotNull(ready?.torrent, open?.torrent).firstOrNull { it.hash == hash }
+            close(known)
             try {
-                while (waited < FIND_MS) {
-                    val found = handle ?: session.find(hash)?.takeIf { it.isValid }?.also { handle = it }
-                    if (found?.status()?.hasMetadata() == true) { ready = true; break }
-                    delay(STEP_MS)
-                    waited += STEP_MS.toInt()
-                }
-                if (!ready) throw SourceException("Nobody is sharing this torrent right now. Try another stream.", Fault.NO_PEOPLE)
-                val handle = checkNotNull(handle)
-                val info = handle.torrentFile()
-                val files = info.files()
-                val list = (0 until files.numFiles()).map { TorrentFiles.Entry(it, files.filePath(it), files.fileSize(it)) }
-                val at = TorrentFiles.choose(list, index, name) ?: throw SourceException("This torrent has no video in it. Try another stream.", Fault.NOTHING_PLAYABLE)
-                handle.prioritizeFiles(Array(files.numFiles()) { if (it == at) Priority.DEFAULT else Priority.IGNORE })
-                if (files.fileSize(at) > dir.usableSpace - SPARE_BYTES) throw SourceException("There isn't enough free space on your phone for this one. Try a smaller stream.", Fault.NO_SPACE)
-                open = Open(handle, info, at, File(dir, files.filePath(at)))
+                val torrent = known ?: find(magnet, hash)
+                val at = choose(torrent, index, name)
+                fetchOnly(torrent, torrent.pieces(at))
+                open = Open(torrent, at)
             } catch (e: Throwable) {
-                close()
+                close(null)
                 throw e
             }
             val server = server ?: ServerSocket(0, 8, InetAddress.getByName("127.0.0.1")).also { server = it; serve(it) }
@@ -89,20 +101,94 @@ class TorrentEngine(private val dir: File, private val settings: (SettingsPack) 
         }
     }
 
+    /** Fetches the start of what's next, and the end, where many films keep their index. True once that's under way. */
+    suspend fun prepare(magnet: String, index: Int? = null, name: String? = null): Boolean = withContext(Dispatchers.IO) {
+        turn.withLock {
+            val now = open ?: return@withLock false
+            val hash = hash(magnet)
+            try {
+                val torrent = now.torrent.takeIf { it.hash == hash } ?: ready?.torrent?.takeIf { it.hash == hash } ?: find(magnet, hash)
+                val next = Open(torrent, choose(torrent, index, name))
+                ready?.torrent?.let { if (it !== torrent && it !== now.torrent) remove(it) }
+                val all = torrent.pieces(next.index)
+                val start = all.first..minOf(all.last, next.piece(startBytes(next.size)))
+                if (torrent === now.torrent) (start + all.last).forEach { if (it !in torrent.pieces(now.index)) torrent.handle.piecePriority(it, Priority.LOW) }
+                else fetchOnly(torrent, start, all.last)
+                ready = next
+                true
+            } catch (e: SourceException) { false }
+        }
+    }
+
+    /** How much of what [prepare] asked for is here, from 0 to 1. */
+    val readiness: Float get() = ready?.let { r ->
+        val all = r.torrent.pieces(r.index)
+        val wanted = (all.first..minOf(all.last, r.piece(startBytes(r.size)))) + all.last
+        wanted.count { r.handle.isValid && r.handle.havePiece(it) }.toFloat() / wanted.size
+    } ?: 0f
+
+    /** About the first half minute of an episode. */
+    private fun startBytes(size: Long) = (size / 80).coerceIn(MIN_START, MAX_START).coerceAtMost(size - 1)
+
+    private fun hash(magnet: String) = runCatching { AddTorrentParams.parseMagnetUri(magnet).let { p -> p.infoHashes.best.toHex().also { _ -> check(p.swig() != null) } } }.getOrNull()
+        ?: throw SourceException("This torrent's link is broken. Try another stream.", Fault.BAD_LINK)
+
+    /** Adds [magnet] and waits until someone has told what's in it. */
+    private suspend fun find(magnet: String, hash: String): Torrent {
+        val session = session ?: start().also { session = it }
+        session.resume()
+        val folder = File(dir, UUID.randomUUID().toString()).apply { mkdirs() }
+        session.download(magnet, folder, TorrentFlags.SEQUENTIAL_DOWNLOAD)
+        var handle: TorrentHandle? = null
+        try {
+            repeat((FIND_MS / STEP_MS).toInt()) {
+                val found = handle ?: session.find(Sha1Hash.parseHex(hash))?.takeIf { it.isValid }?.also { handle = it; finding = it }
+                if (found?.status()?.hasMetadata() == true) return Torrent(hash, found, folder, found.torrentFile())
+                delay(STEP_MS)
+            }
+            throw SourceException("Nobody is sharing this torrent right now. Try another stream.", Fault.NO_PEOPLE)
+        } catch (e: Throwable) {
+            handle?.let { h -> runCatching { session.remove(h) } }
+            folder.deleteRecursively()
+            throw e
+        } finally { finding = null }
+    }
+
+    private fun choose(torrent: Torrent, index: Int?, name: String?): Int {
+        val at = TorrentFiles.choose(torrent.files, index, name)
+        val problem = when {
+            at == null -> SourceException("This torrent has no video in it. Try another stream.", Fault.NOTHING_PLAYABLE)
+            torrent.files[at].size > dir.usableSpace - SPARE_BYTES -> SourceException("There isn't enough free space on your phone for this one. Try a smaller stream.", Fault.NO_SPACE)
+            else -> return at
+        }
+        if (torrent !== open?.torrent && torrent !== ready?.torrent) remove(torrent)
+        throw problem
+    }
+
+    private fun fetchOnly(torrent: Torrent, pieces: IntRange, also: Int = pieces.last) =
+        torrent.handle.prioritizePieces(Array(torrent.pieceCount) { if (it in pieces || it == also) Priority.DEFAULT else Priority.IGNORE })
+
     /** Stops downloading and uploading, and deletes what was downloaded. */
-    suspend fun stop() = withContext(Dispatchers.IO) { turn.withLock { close() } }
+    suspend fun stop() = withContext(Dispatchers.IO) { turn.withLock { close(null) } }
 
     /** Holds everything while the phone is on a network it shouldn't use. */
     fun hold(held: Boolean) { session?.let { if (held) it.pause() else it.resume() } }
 
-    private fun close() {
+    /** Lets go of everything but [keep]. */
+    private fun close(keep: Torrent?) {
         open?.closed = true
+        listOfNotNull(open?.torrent, ready?.torrent).distinct().forEach { if (it !== keep) remove(it) }
         open = null
-        handle?.let { h -> runCatching { session?.remove(h) } }
-        handle = null
+        ready = null
+        if (keep != null) return
         session?.pause()
-        // Its own thread may still be closing the file, which doesn't stop it being deleted.
         dir.deleteRecursively()
+    }
+
+    private fun remove(torrent: Torrent) {
+        runCatching { session?.remove(torrent.handle) }
+        // Its own thread may still be closing the file, which doesn't stop it being deleted.
+        torrent.folder.deleteRecursively()
     }
 
     private fun start(): SessionManager {
@@ -111,6 +197,11 @@ class TorrentEngine(private val dir: File, private val settings: (SettingsPack) 
         // Opening a way in through someone's router isn't the app's to do.
         pack.setBoolean(settings_pack.bool_types.enable_upnp.swigValue(), false)
         pack.setBoolean(settings_pack.bool_types.enable_natpmp.swigValue(), false)
+        // Asks each person for a second's worth at a time instead of three, so a jump isn't stuck behind what was asked before.
+        pack.setInteger(settings_pack.int_types.request_queue_time.swigValue(), 1)
+        // Having the start of what's next looks like being finished. It would hang up on everyone, and
+        // not call them back for a minute, just when the rest is wanted.
+        pack.setBoolean(settings_pack.bool_types.close_redundant_connections.swigValue(), false)
         pack.connectionsLimit(120)
         pack.uploadRateLimit(UPLOAD_LIMIT)
         settings(pack)
@@ -158,7 +249,7 @@ class TorrentEngine(private val dir: File, private val settings: (SettingsPack) 
         val out = socket.getOutputStream()
         val request = synchronized(video) { ++video.latest }
         video.handle.clearPieceDeadlines()
-        val pieceSize = video.info.pieceLength().toLong()
+        val pieceSize = video.torrent.pieceLength.toLong()
         val last = video.piece(video.size - 1)
         val ahead = (AHEAD_BYTES / pieceSize).toInt().coerceIn(4, 64)
         var asked = video.piece(range.first) - 1
@@ -190,9 +281,11 @@ class TorrentEngine(private val dir: File, private val settings: (SettingsPack) 
     }
 
     private companion object {
-        const val FIND_MS = 60_000
+        const val FIND_MS = 60_000L
         const val STEP_MS = 200L
         const val AHEAD_BYTES = 32L * 1024 * 1024
+        const val MIN_START = 8L * 1024 * 1024
+        const val MAX_START = 48L * 1024 * 1024
         const val SPARE_BYTES = 300L * 1024 * 1024
         const val UPLOAD_LIMIT = 1024 * 1024
     }

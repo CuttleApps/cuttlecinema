@@ -20,6 +20,8 @@ data class Settings(
     val skipButtons: Boolean = true,
     /** Jumps over intros and recaps without a tap. */
     val autoSkip: Boolean = false,
+    /** Goes on to the next episode when one ends. */
+    val autoplayNext: Boolean = true,
     val torrents: Boolean = true,
     val torrentsOnMobileData: Boolean = false,
     /** Has read what playing a torrent means. */

@@ -57,6 +57,7 @@ fun SettingsScreen(onBack: () -> Unit, onLog: () -> Unit) {
             settingsGroup("Player") {
                 row { SettingsToggle("Picture-in-picture", "Keep watching in a small window when you leave the app", settings.autoPip, it) { on -> update { s -> s.copy(autoPip = on) } } }
                 row { SettingsToggle("Play in the background", "Carry on with sound only when the app isn't on screen", settings.backgroundPlay, it) { on -> update { s -> s.copy(backgroundPlay = on) } } }
+                row { SettingsToggle("Play the next episode", "When one ends, with the stream most like it", settings.autoplayNext, it) { on -> update { s -> s.copy(autoplayNext = on) } } }
                 row { SettingsToggle("Swipe for brightness and volume", "In full screen: left side for brightness, right side for volume", settings.swipeGestures, it) { on -> update { s -> s.copy(swipeGestures = on) } } }
                 row {
                     val steps = listOf(5, 10, 15, 30)

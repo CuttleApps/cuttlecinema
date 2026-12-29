@@ -81,6 +81,8 @@ data class Version(
     val torrent: Boolean = false,
     /** Which of a torrent's files it is, when the add-on says. */
     val fileIndex: Int? = null,
+    /** The same for files that belong together, such as one release of a season. */
+    val group: String? = null,
 ) {
     enum class Kind { PLAY, OPEN, UNSUPPORTED }
 }
