@@ -38,6 +38,10 @@ class NuvioAccount(context: Context, private val scope: CoroutineScope, private 
         val syncedAt: Long = 0,
         /** Watched here, and not sent yet. */
         val unsent: List<NuvioProgress> = emptyList(),
+        /** Marked as watched here, and not sent yet. */
+        val unsentSeen: List<NuvioSeen> = emptyList(),
+        /** When the newest episode that was brought over as watched was watched. */
+        val seenTo: Long = 0,
     )
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -99,13 +103,38 @@ class NuvioAccount(context: Context, private val scope: CoroutineScope, private 
     /** Notes how far something has been watched. It's sent every few minutes, and whenever it's paused or stopped. */
     fun watched(playback: Playback) {
         if (saved.session == null || saved.profile == null) return
-        val servers = store.sources.value.map { it.source }.filterIsInstance<ServerSource>().map { it.key }.toSet()
-        val new = NuvioProgressReader.record(playback, saved.library, servers, System.currentTimeMillis()) ?: return
+        val new = NuvioProgressReader.record(playback, saved.library, serverKeys(), System.currentTimeMillis()) ?: return
         save(saved.copy(unsent = (saved.unsent.filterNot(new::sameAs) + new).takeLast(MOST_UNSENT)))
         if (playback.stage == Playback.Stage.GOING && !playback.paused && System.currentTimeMillis() - sentAt < 3 * 60_000) return
         sentAt = System.currentTimeMillis()
         // Left for the next sync if it can't be sent now.
         scope.launch { try { turn.withLock { saved.profile?.let { send(it) } } } catch (e: SourceException) { log.failed(null, Step.ACCOUNT, null, e.fault, e.code) } }
+    }
+
+    private fun serverKeys() = store.sources.value.map { it.source }.filterIsInstance<ServerSource>().map { it.key }.toSet()
+
+    /** Notes episodes marked by hand. Taking a mark away stays on this phone: nothing is ever deleted from the account. */
+    fun marked(title: Title, episodes: List<Episode>, watched: Boolean) {
+        if (saved.session == null || saved.profile == null) return
+        val these = NuvioProgressReader.seen(title, episodes, saved.library, serverKeys(), System.currentTimeMillis())
+        val others = saved.unsentSeen.filterNot { o -> these.any { it.contentId == o.contentId && it.key == o.key } }
+        save(saved.copy(unsentSeen = if (watched) others + these else others))
+        if (watched) scope.launch { try { turn.withLock { saved.profile?.let { sendSeen(it) } } } catch (e: SourceException) { log.failed(null, Step.ACCOUNT, null, e.fault, e.code) } }
+    }
+
+    private suspend fun sendSeen(profile: Int) {
+        val mine = saved.unsentSeen
+        mine.chunked(200).forEach { part ->
+            ask { api.pushHistory(it, profile, part) }
+            save(saved.copy(unsentSeen = saved.unsentSeen - part.toSet()))
+        }
+    }
+
+    private suspend fun bringSeen(profile: Int) {
+        sendSeen(profile)
+        val news = ask { api.history(it, profile, saved.seenTo) }
+        store.mergeSeen(NuvioProgressReader.shows(news, saved.library))
+        news.maxOfOrNull { it.at }?.let { save(saved.copy(seenTo = maxOf(it, saved.seenTo))) }
     }
 
     private suspend fun send(profile: Int) {
@@ -151,6 +180,8 @@ class NuvioAccount(context: Context, private val scope: CoroutineScope, private 
         val library = ask { api.library(it, profile) }
         save(saved.copy(library = Merge.list(library)))
         val watched = bringProgress(profile)
+        // The rest is worth having without it.
+        try { bringSeen(profile) } catch (e: SourceException) { log.failed(null, Step.ACCOUNT, null, e.fault, e.code) }
         bringLanguages(profile)
         save(saved.copy(syncedAt = System.currentTimeMillis()))
         fun many(n: Int, what: String) = "$n $what${if (n == 1) "" else "s"}"

@@ -73,6 +73,7 @@ object Merge {
                 overview = known.overview ?: e.overview,
                 released = known.released ?: e.released,
                 versions = known.versions + e.versions,
+                watchedAt = listOfNotNull(known.watchedAt, e.watchedAt).maxOrNull(),
             )
         }
         return merged.values.toList()

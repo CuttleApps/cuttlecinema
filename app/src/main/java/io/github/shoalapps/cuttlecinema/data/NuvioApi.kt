@@ -35,7 +35,7 @@ data class NuvioProgress(val contentId: String, val type: String, val season: In
 
 /**
  * Nuvio's own interface for other apps, as its guide describes it (nuvio.tv/docs/server-api). It only reads,
- * apart from [push]. Several of its calls replace a whole list and delete what's left out, so those must never be added.
+ * apart from [push] and [pushHistory]. Several of its calls replace a whole list and delete what's left out, so those must never be added.
  */
 class NuvioApi(http: OkHttpClient, private val now: () -> Long = System::currentTimeMillis) {
     private val http = http.newBuilder().callTimeout(30, TimeUnit.SECONDS).build()
@@ -88,6 +88,30 @@ class NuvioApi(http: OkHttpClient, private val now: () -> Long = System::current
                     if (e.season != null && e.episode != null) { put("season", e.season); put("episode", e.episode) }
                     put("position", e.positionMs); put("duration", e.durationMs); put("last_watched", e.at)
                 }
+            }))
+        }
+    }
+
+    /** Episodes that have been watched, newest first, as far back as [since]. */
+    suspend fun history(session: NuvioSession, profile: Int, since: Long): List<NuvioSeen> {
+        val all = mutableListOf<NuvioSeen>()
+        // A stop, in case it never sends a short page.
+        for (page in 1..40) {
+            val rows = rows(rpc("sync_pull_watched_items", session) { put("p_profile_id", profile); put("p_page", page); put("p_page_size", PAGE) })
+            all += rows.filter { it.text("content_type") == "series" }.mapNotNull { o ->
+                NuvioSeen(o.text("content_id") ?: return@mapNotNull null, o.long("season")?.toInt() ?: return@mapNotNull null, o.long("episode")?.toInt() ?: return@mapNotNull null, o.long("watched_at") ?: 0)
+            }
+            if (rows.size < PAGE || rows.any { (it.long("watched_at") ?: 0) < since }) break
+        }
+        return all.filter { it.at >= since }
+    }
+
+    /** Adds to what has been watched. Nuvio leaves everything else as it is. */
+    suspend fun pushHistory(session: NuvioSession, profile: Int, episodes: List<NuvioSeen>) {
+        rpc("sync_push_watched_items", session) {
+            put("p_profile_id", profile)
+            put("p_items", JsonArray(episodes.map { e ->
+                buildJsonObject { put("content_id", e.contentId); put("content_type", "series"); put("title", e.title); put("season", e.season); put("episode", e.episode); put("watched_at", e.at) }
             }))
         }
     }

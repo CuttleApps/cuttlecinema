@@ -16,6 +16,9 @@ import io.github.shoalapps.cuttlecinema.data.Fault
 import io.github.shoalapps.cuttlecinema.data.Kept
 import io.github.shoalapps.cuttlecinema.data.Merge
 import io.github.shoalapps.cuttlecinema.data.Playback
+import io.github.shoalapps.cuttlecinema.data.SeenList
+import io.github.shoalapps.cuttlecinema.data.SeenMark
+import io.github.shoalapps.cuttlecinema.data.SeenShow
 import io.github.shoalapps.cuttlecinema.data.Skip
 import io.github.shoalapps.cuttlecinema.data.SkipTimes
 import io.github.shoalapps.cuttlecinema.data.Source
@@ -411,9 +414,10 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
         val next = nextEpisode
         if (next != null && leadsOn(what)) {
             val done = title
+            val was = episode
             choose(next)
             // Only its credits were left, so it isn't something to carry on with.
-            done?.let { moveOn(it, next) }
+            done?.let { moveOn(it, next, was) }
             playFirst()
         } else {
             player.seekTo(what.endMs?.coerceAtMost(durationMs) ?: durationMs, exact = true)
@@ -452,7 +456,7 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
                 // What it said last time, until it answers.
                 kept.page(key)?.let { pages[source.key] = it; showDetails(opened, sources) }
                 try {
-                    source.details(opened)?.let { pages[source.key] = it; launch { kept.keep(key, it) } }
+                    source.details(opened)?.let { pages[source.key] = it; takeMarks(it); launch { kept.keep(key, it) } }
                 } catch (e: SourceException) {
                     // The page does without it. Its versions say what's wrong, if it has any.
                 } finally {
@@ -500,7 +504,53 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
     val nextEpisode: Episode? get() = episode?.let { Episodes.after(it, episodes, LocalDate.now().toString()) }
 
     /** Done with this episode: the next one is lined up on Home, or the show is over for now. */
-    private fun moveOn(title: Title, next: Episode?) = if (next != null) store.nextUp(title, next) else store.forget(title)
+    private fun moveOn(title: Title, next: Episode?, done: Episode? = episode) {
+        done?.let { store.markSeen(title, listOf(it.key), true) }
+        if (next != null) store.nextUp(title, next) else store.forget(title)
+    }
+
+    // ---------------- Marking episodes by hand ----------------
+    val today: String get() = LocalDate.now().toString()
+
+    fun markWatched(these: List<Episode>, on: Boolean) {
+        val title = title ?: return
+        if (these.isEmpty()) return
+        store.markSeen(title, these.map { it.key }, on)
+        sync.mark(title, these, on)
+        val entry = store.watching.value.firstOrNull { it.title.sameAs(title) }
+        val at = entry?.let { e -> episodes.indexOfFirst { it.key == e.episodeKey } } ?: -1
+        val keys = these.map { it.key }.toSet()
+        if (on) {
+            // What you were on is done with, so the next one takes its place on Home.
+            if (entry != null && entry.episodeKey !in keys) return
+            val last = episodes.lastOrNull { it.key in keys } ?: return
+            val next = SeenList.next(last, episodes, SeenList.watched(store.seen.value, title), today)
+            if (next != null) store.nextUp(title, next) else store.forget(title)
+        } else {
+            // Taken back, so it's next again, unless you've started something since.
+            val first = episodes.firstOrNull { it.key in keys } ?: return
+            if (entry?.isNext == true && at > episodes.indexOf(first)) store.nextUp(title, first)
+        }
+    }
+
+    /** Where you got to in [of], when that's part way through it. */
+    fun placeIn(of: Episode): Watching? = title?.let { store.position(it, of.key) }?.takeIf { !it.isNext }
+
+    fun playEpisode(which: Episode, fromStart: Boolean = false) {
+        val title = title ?: return
+        if (which.key == episodeKey && playing != null) {
+            if (fromStart) seekTo(0)
+            if (paused) togglePlay()
+            return
+        }
+        choose(which)
+        if (fromStart && placeIn(which) != null) store.nextUp(title, which)
+        playFirst()
+    }
+
+    /** Watched on a media server, as far as its episodes say. */
+    private fun takeMarks(page: TitlePage) =
+        store.mergeSeen(listOf(SeenShow(page.title, page.episodes.mapNotNull { e -> e.watchedAt?.let { e.key to SeenMark(true, it) } }.toMap())))
 
     private fun clearVersions() {
         versionJobs.values.forEach { it.cancel() }

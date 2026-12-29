@@ -118,4 +118,16 @@ class MediaServerTest {
         assertEquals("/Sessions/Playing/Stopped", sent.path)
         assertTrue("\"PlaySessionId\":\"p1\"" in sent.body.clone().readUtf8() && "\"PositionTicks\":6000000000" in sent.body.readUtf8())
     }
+
+    @Test fun marksEpisodes() = runBlocking {
+        answers["/UserPlayedItems/e1?userId=u1"] = 200 to "{}"
+        answers["/Users/u1/PlayedItems/e2"] = 200 to "{}"
+        val source = source()
+        fun episode(id: String) = Episode(listOf(Ref(source.key, id)), "", 1, 1)
+        val show = Title("series", "Quay Street", listOf(Ref(source.key, "s")))
+        source.mark(show, listOf(episode("e1"), Episode(listOf(Ref("elsewhere", "x")), "", 1, 2)), true)
+        source.mark(show, listOf(episode("e2")), false)
+        val sent = List(server.requestCount) { server.takeRequest() }.takeLast(3).map { "${it.method} ${it.path}" }
+        assertEquals(listOf("POST /UserPlayedItems/e1?userId=u1", "DELETE /UserPlayedItems/e2?userId=u1", "DELETE /Users/u1/PlayedItems/e2"), sent)
+    }
 }
