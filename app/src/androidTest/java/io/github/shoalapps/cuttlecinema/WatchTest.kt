@@ -204,7 +204,8 @@ class WatchTest {
         waitFor("Broken shelf")
         compose.waitUntil(15_000) { !AppGraph.log.isEmpty }
         compose.onNode(androidx.compose.ui.test.hasContentDescription("Settings")).performClick()
-        waitFor("Error log")
+        compose.waitUntilAtLeastOneExists(hasTestTag("settings"), 5_000)
+        compose.onNodeWithTag("settings").performScrollToNode(hasText("Error log"))
         compose.onNodeWithText("Error log").performClick()
         compose.waitUntilAtLeastOneExists(hasTestTag("log-text"), 5_000)
         shot("12-log")

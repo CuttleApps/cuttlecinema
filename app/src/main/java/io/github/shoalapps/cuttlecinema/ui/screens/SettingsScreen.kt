@@ -18,6 +18,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import io.github.shoalapps.common.expressive.SettingsChoices
 import io.github.shoalapps.common.expressive.SettingsLink
@@ -45,7 +46,7 @@ fun SettingsScreen(onBack: () -> Unit, onLog: () -> Unit) {
             )
         },
     ) { pad ->
-        LazyColumn(Modifier.fillMaxSize().padding(top = pad.calculateTopPadding()), contentPadding = listPadding(LocalBottomPadding.current)) {
+        LazyColumn(Modifier.fillMaxSize().padding(top = pad.calculateTopPadding()).testTag("settings"), contentPadding = listPadding(LocalBottomPadding.current)) {
             settingsGroup("Appearance") {
                 row { SettingsChoices("Theme", null, listOf("System", "Light", "Dark"), settings.theme, it) { i -> update { s -> s.copy(theme = i) } } }
                 if (Build.VERSION.SDK_INT >= 31) row {
