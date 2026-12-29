@@ -83,6 +83,8 @@ class PlayerModel(context: Context, private val scope: CoroutineScope, private v
     val durationMs get() = engine?.durationMs ?: 0
     val bufferedMs get() = engine?.bufferedMs ?: 0
     val buffering get() = playWhenFound || findingTorrent || engine?.buffering == true
+    /** The last picture, while the next one is on its way. */
+    val heldFrame get() = engine?.held
     val firstFrame get() = engine?.firstFrame == true
     val speed get() = engine?.speed ?: 1f
     val tracks get() = engine?.tracks.orEmpty()

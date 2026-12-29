@@ -92,6 +92,7 @@ class WatchTest {
                 }
             }
         }
+        instrumentation.uiAutomation.executeShellCommand("settings put secure immersive_mode_confirmations confirmed").close()
         instrumentation.uiAutomation.grantRuntimePermission(instrumentation.targetContext.packageName, "android.permission.POST_NOTIFICATIONS")
     }
 
@@ -130,6 +131,29 @@ class WatchTest {
         }
         shot("no-picture")
         throw AssertionError("No picture: $what")
+    }
+
+    /** In and out of full screen, and into the mini player, without the player starting its picture again or stopping to load. */
+    private fun changeSizes(what: String) {
+        val starts = player.player.pictureStarts
+        var waits = 0
+        fun step(change: () -> Unit) {
+            instrumentation.runOnMainSync(change)
+            val from = player.positionMs
+            val until = System.currentTimeMillis() + 10_000
+            // Two seconds of film have to go by, watched closely.
+            while (player.positionMs < from + 2_000) {
+                if (player.buffering) waits++
+                if (System.currentTimeMillis() > until) throw AssertionError("$what stopped at ${player.positionMs}")
+                Thread.sleep(50)
+            }
+            waitForPicture(what)
+        }
+        repeat(2) { step { player.fullscreen = true }; step { player.fullscreen = false } }
+        step { player.collapse() }
+        step { player.showSheet(1f) }
+        assertEquals("$what: the picture was started again", starts, player.player.pictureStarts)
+        assertEquals("$what: it stopped to load", 0, waits)
     }
 
     private fun waitFor(text: String) = compose.waitUntilAtLeastOneExists(hasText(text, substring = true), 10_000)
@@ -187,6 +211,7 @@ class WatchTest {
         assertTrue("${player.durationMs}", player.durationMs in 39_000..41_000)
         waitForPicture("on the page")
         shot("6-playing")
+        changeSizes("A stream")
 
         // Changing version carries on from the same place, and so does coming back later.
         instrumentation.runOnMainSync { player.seekTo(20_000) }
@@ -194,7 +219,6 @@ class WatchTest {
         compose.onNodeWithTag("details").performScrollToNode(hasText("Beta's copy"))
         compose.onNodeWithText("Beta's copy").performClick()
         compose.waitUntil(20_000) { player.firstFrame && player.playing?.name == "Beta's copy" && player.positionMs >= 21_000 }
-        instrumentation.uiAutomation.executeShellCommand("settings put secure immersive_mode_confirmations confirmed").close()
         instrumentation.runOnMainSync { player.fullscreen = true; player.player.selectSubtitles(1) }
         waitForPicture("full screen")
         shot("7-fullscreen")
@@ -245,6 +269,7 @@ class WatchTest {
         compose.waitUntil(60_000) { player.error != null || (player.firstFrame && player.positionMs >= 3_000) }
         assertEquals(null, player.error)
         waitForPicture("a torrent")
+        changeSizes("A torrent")
         instrumentation.runOnMainSync { player.seekTo(25_000) }
         compose.waitUntil(30_000) { player.positionMs >= 26_000 && !player.buffering }
         shot("15-torrent-playing")

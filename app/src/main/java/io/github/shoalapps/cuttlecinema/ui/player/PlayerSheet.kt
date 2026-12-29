@@ -5,7 +5,7 @@ package io.github.shoalapps.cuttlecinema.ui.player
 import android.app.Activity
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
-import android.view.TextureView
+import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedContent
@@ -19,6 +19,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
@@ -516,12 +517,15 @@ private fun MiniInfo(vm: PlayerModel, modifier: Modifier) {
 fun VideoSurface(vm: PlayerModel, modifier: Modifier = Modifier) {
     Box(modifier.background(Color.Black).testTag("video-surface"), contentAlignment = Alignment.Center) {
         if (vm.started) AndroidView(
-            factory = { ctx -> TextureView(ctx).also { vm.player.attach(it) } },
+            factory = { ctx -> FrameLayout(ctx).also { vm.player.attach(it) } },
             onRelease = { vm.player.detach(it) },
             modifier = Modifier.fillMaxSize(),
         )
+        // The last picture stays until there's a newer one, so a wait never shows an empty screen.
+        val held = vm.heldFrame
+        if (held != null) Image(held, null, Modifier.fillMaxSize())
         // The title's own picture until the film's first one.
-        AnimatedVisibility(!vm.firstFrame, enter = fadeIn(), exit = fadeOut()) {
+        AnimatedVisibility(!vm.firstFrame && held == null, enter = fadeIn(), exit = fadeOut()) {
             AsyncImage(vm.artwork, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         }
         // A torrent can take a while to start, so it says how it's doing.
