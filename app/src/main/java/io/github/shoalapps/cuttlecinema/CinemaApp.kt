@@ -8,6 +8,7 @@ import coil3.request.crossfade
 import io.github.shoalapps.cuttlecinema.data.AddonClient
 import io.github.shoalapps.cuttlecinema.data.Catalogues
 import io.github.shoalapps.cuttlecinema.data.ErrorLog
+import io.github.shoalapps.cuttlecinema.data.Kept
 import io.github.shoalapps.cuttlecinema.data.MediaServers
 import io.github.shoalapps.cuttlecinema.data.NuvioAccount
 import io.github.shoalapps.cuttlecinema.data.NuvioApi
