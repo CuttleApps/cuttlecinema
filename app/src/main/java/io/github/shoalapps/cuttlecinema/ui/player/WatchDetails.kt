@@ -1,4 +1,4 @@
-@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class, androidx.compose.material3.ExperimentalMaterial3Api::class, androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)
 
 package io.github.shoalapps.cuttlecinema.ui.player
 
@@ -6,6 +6,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -44,6 +45,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -62,7 +64,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.shoalapps.common.ui.LocalisedIcon as Icon
 import io.github.shoalapps.common.ui.LocalisedText as Text
+import io.github.shoalapps.cuttlecinema.AppGraph
 import io.github.shoalapps.cuttlecinema.data.Episode
+import io.github.shoalapps.cuttlecinema.data.SeenList
 import io.github.shoalapps.cuttlecinema.data.Title
 import io.github.shoalapps.cuttlecinema.data.Version
 import io.github.shoalapps.cuttlecinema.player.PlayerModel
@@ -301,6 +305,11 @@ private fun Episodes(vm: PlayerModel, onChosen: () -> Unit) {
     val seasons = remember(vm.episodes) { vm.episodes.map { it.season }.distinct() }
     var season by remember(vm.title?.key, vm.episode?.season) { mutableStateOf(vm.episode?.season ?: seasons.firstOrNull()) }
     val shown = remember(vm.episodes, season) { vm.episodes.filter { it.season == season } }
+    val marks by AppGraph.store.seen.collectAsState()
+    val watching by AppGraph.store.watching.collectAsState()
+    val watched = remember(marks, vm.title) { vm.title?.let { SeenList.watched(marks, it) }.orEmpty() }
+    var held by remember(vm.title?.key) { mutableStateOf<Episode?>(null) }
+    held?.let { EpisodeMenu(vm, it, watched, onStreams = { vm.choose(it); onChosen() }) { held = null } }
     val state = rememberLazyListState()
     LaunchedEffect(shown, vm.episode?.key) {
         val at = shown.indexOfFirst { it.key == vm.episode?.key }
@@ -318,7 +327,7 @@ private fun Episodes(vm: PlayerModel, onChosen: () -> Unit) {
             if (season == null) "Episodes" else if (season == 0) "Specials" else "Season $season episodes",
             style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp),
         )
-        LazyRow(state = state, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        LazyRow(Modifier.testTag("episodes"), state = state, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(shown, key = { it.key }) { e ->
                 val chosen = e.key == vm.episode?.key
                 val on = MaterialTheme.colorScheme.onSecondaryContainer
@@ -327,11 +336,12 @@ private fun Episodes(vm: PlayerModel, onChosen: () -> Unit) {
                         .width(176.dp)
                         .clip(RoundedCornerShape(16.dp))
                         .background(if (chosen) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent)
-                        .clickable { vm.choose(e); onChosen() }
+                        .combinedClickable(onLongClickLabel = "Options", onLongClick = { held = e }) { vm.choose(e); onChosen() }
                         .padding(6.dp)
                         .testTag("episode"),
                 ) {
-                    Picture(e.thumbnail, e.label, Modifier.fillMaxWidth().aspectRatio(16f / 9f))
+                    val place = remember(watching, vm.title, e.key) { vm.placeIn(e)?.fraction }
+                    EpisodePicture(e, e.key in watched, place)
                     Text(e.label, localise = false, style = MaterialTheme.typography.labelMedium, color = if (chosen) on else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 4.dp, top = 6.dp))
                     Text(e.title, localise = false, style = MaterialTheme.typography.labelLarge, color = if (chosen) on else MaterialTheme.colorScheme.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 4.dp))
                 }

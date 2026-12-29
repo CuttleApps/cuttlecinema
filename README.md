@@ -14,6 +14,7 @@ up to date, or download `CuttleCinema.apk` from the [latest release](../../relea
 - Merges the same film or episode by its IMDb id and lists every source's versions on its page
 - Lets you reorder sources and hide categories
 - Carries on where you left off, whichever source you used
+- Hold an episode to play it from the start, pick a stream, or mark it, everything before it or its season as watched
 - Skips intros, recaps and credits, using times from [IntroDB](https://introdb.app). It needs no account. IntroDB is told the
   IMDb id, season and episode of what you play, unless you turn this off in Settings
 - Plays each different intro once, then skips it by itself, with a button to go back. Where nobody has timed an episode, as with

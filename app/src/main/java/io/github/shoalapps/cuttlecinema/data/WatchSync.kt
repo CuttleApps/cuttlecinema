@@ -28,6 +28,12 @@ class WatchSync(private val scope: CoroutineScope, private val store: Store, pri
         scope.launch { try { store.mergeWatching(source.watching()) } catch (e: SourceException) { } }
     }
 
+    /** Marked by hand, for whoever keeps track of these episodes. */
+    fun mark(title: Title, episodes: List<Episode>, watched: Boolean) {
+        nuvio.marked(title, episodes, watched)
+        store.sources.value.forEach { (source) -> scope.launch { turn.withLock { try { source.mark(title, episodes, watched) } catch (e: SourceException) { } } } }
+    }
+
     fun tell(playback: Playback) {
         nuvio.watched(playback)
         val source = playback.source ?: return

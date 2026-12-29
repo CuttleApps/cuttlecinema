@@ -54,6 +54,9 @@ interface Source {
     /** Where you got to with things watched elsewhere, for sources that keep track. */
     suspend fun watching(): List<Watching> = emptyList()
 
+    /** Marks its own episodes as watched or not, for sources that keep track. */
+    suspend fun mark(title: Title, episodes: List<Episode>, watched: Boolean) {}
+
     /** Tells it how far you are in one of its own [Version]s. */
     suspend fun report(playback: Playback) {}
 }
