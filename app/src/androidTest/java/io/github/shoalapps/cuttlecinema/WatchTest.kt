@@ -396,7 +396,8 @@ class WatchTest {
         compose.waitUntil(10_000) { picked(Track.Kind.AUDIO) == "Dub" && picked(Track.Kind.SUBTITLES) == "Dialogue" }
         // Off stays off too.
         instrumentation.runOnMainSync { player.selectSubtitles(null); player.choose(player.episodes[0]); player.playFirst() }
-        compose.waitUntil(30_000) { player.playing?.name == "Episode one" && player.firstFrame }
+        val back = runCatching { compose.waitUntil(30_000) { player.playing?.name == "Episode one" && player.firstFrame } }
+        assertTrue("episode ${player.episode?.key} playing ${player.playing?.name} waiting ${player.playWhenFound} opening ${player.opening} at ${player.positionMs} error ${player.error}, ${player.versions.map { "${it.loading} ${it.versions.size} ${it.problem}" }}, " + player.player.describePicture(), back.isSuccess)
         compose.waitUntil(10_000) { picked(Track.Kind.AUDIO) == "Dub" }
         assertEquals(null, picked(Track.Kind.SUBTITLES))
         instrumentation.runOnMainSync { player.close() }
