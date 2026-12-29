@@ -121,7 +121,7 @@ fun ShelvesScreen(
     val refresh: () -> Unit = {
         refreshing = true
         AppGraph.catalogues.refresh()
-        AppGraph.nuvio.sync()
+        AppGraph.sync.refresh()
         // Each row shows its own progress from here, so this doesn't wait for the slowest.
         scope.launch { delay(400); refreshing = false }
     }

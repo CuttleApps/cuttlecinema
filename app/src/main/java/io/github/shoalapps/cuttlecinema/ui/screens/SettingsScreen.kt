@@ -93,6 +93,7 @@ fun SettingsScreen(onBack: () -> Unit, onLog: () -> Unit, onNuvio: () -> Unit) {
             settingsGroup("Torrents") {
                 row { SettingsToggle("Play torrents", "Others can see your internet address, and your phone uploads while you watch", settings.torrents, it) { on -> update { s -> s.copy(torrents = on) } } }
                 if (settings.torrents) row { SettingsToggle("Use mobile data for torrents", "Uses a lot of data, both down and up", settings.torrentsOnMobileData, it) { on -> update { s -> s.copy(torrentsOnMobileData = on) } } }
+                if (settings.torrents) row { SettingsToggle("Load before you press play", "Starts on every title you open. When it's off, only on ones you're part way through.", settings.torrentsEarly, it) { on -> update { s -> s.copy(torrentsEarly = on) } } }
             }
             settingsGroup("Help") {
                 row { SettingsLink("Error log", "What went wrong lately, to read or share. Nothing is sent by itself.", it, onClick = onLog) }

@@ -47,6 +47,23 @@ interface Source {
 
     /** Subtitles kept apart from the versions themselves. */
     suspend fun subtitles(title: Title, episode: Episode?, playing: Version): List<SubtitleLink> = emptyList()
+
+    /** Called when one of its own [Version]s is about to play. Gives the link to play. */
+    suspend fun start(version: Version): String = version.url
+
+    /** Where you got to with things watched elsewhere, for sources that keep track. */
+    suspend fun watching(): List<Watching> = emptyList()
+
+    /** Tells it how far you are in one of its own [Version]s. */
+    suspend fun report(playback: Playback) {}
+}
+
+/** How far something has been watched, to tell whoever keeps track. */
+data class Playback(
+    val title: Title, val episode: Episode?, val source: Source?, val version: Version,
+    val positionMs: Long, val durationMs: Long, val paused: Boolean, val stage: Stage,
+) {
+    enum class Stage { STARTED, GOING, STOPPED }
 }
 
 /** Something wrong with a source, in words for the person adding or using it. */

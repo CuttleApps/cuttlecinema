@@ -72,4 +72,31 @@ class ApiOfNuvioTest {
         val merged = WatchList.merge(listOf(at("tt1", 10, 5), at("tt2", 10, 5)), listOf(at("tt1", 50, 4), at("tt2", 50, 6), at("tt3", 50, 1)))
         assertEquals(listOf("tt2" to 50L, "tt1" to 10L, "tt3" to 50L), merged.map { it.title.name to it.positionMs })
     }
+
+    private fun playback(title: Title, episode: Episode? = null, at: Long = 600_000) =
+        Playback(title, episode, null, Version("", "", Version.Kind.PLAY), at, 1_200_000, false, Playback.Stage.GOING)
+
+    @Test fun recordsWhatWasWatchedTheWayNuvioDoes() {
+        val film = Title("movie", "Low Water", listOf(Ref("addon", "tmdb:550")), imdb = "tt2")
+        assertEquals(NuvioProgress("tt2", "movie", null, null, 600_000, 1_200_000, 5, "tt2"), NuvioProgressReader.record(playback(film), emptyList(), emptySet(), 5))
+        // The id it has in the account comes first.
+        assertEquals("tmdb:550", NuvioProgressReader.record(playback(film), listOf(film.copy(imdb = null)), emptySet(), 5)!!.contentId)
+        // A cut of a show has only its add-on's id, and never the usual one's.
+        val cut = Title("series", "Another cut", listOf(Ref("addon", "cut")), linkedImdb = "tt9")
+        assertEquals(NuvioProgress("cut", "series", 1, 2, 600_000, 1_200_000, 5, "cut-2"), NuvioProgressReader.record(playback(cut, Episode(listOf(Ref("addon", "cut-2")), "", 1, 2)), emptyList(), emptySet(), 5))
+        // Something only a server at home has is nobody else's business.
+        val home = Title("movie", "Birthday", listOf(Ref("http://10.0.0.2#u", "9")))
+        assertNull(NuvioProgressReader.record(playback(home), emptyList(), setOf("http://10.0.0.2#u"), 5))
+        assertNull(NuvioProgressReader.record(playback(film, at = 3_000), emptyList(), emptySet(), 5))
+    }
+
+    @Test fun neverSendsOverSomethingNewer() = runBlocking {
+        fun at(season: Int?, episode: Int?, at: Long) = NuvioProgress("tt9", "series", season, episode, 1, 2, at, "v")
+        assertEquals(listOf(at(1, 2, 5)), NuvioProgressReader.toSend(listOf(at(1, 1, 5), at(1, 2, 5)), listOf(at(1, 1, 6), at(1, 2, 4))))
+        answer("", 204)
+        api.push(session, 2, listOf(at(1, 2, 5)))
+        val sent = server.takeRequest()
+        assertEquals("/rest/v1/rpc/sync_push_watch_progress", sent.path)
+        assertEquals("""{"p_profile_id":2,"p_entries":[{"content_id":"tt9","content_type":"series","video_id":"v","season":1,"episode":2,"position":1,"duration":2,"last_watched":5}]}""", sent.body.readUtf8())
+    }
 }

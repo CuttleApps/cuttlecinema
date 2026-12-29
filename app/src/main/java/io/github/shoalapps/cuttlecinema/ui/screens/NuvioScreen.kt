@@ -71,7 +71,7 @@ fun NuvioScreen(onBack: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                "This brings over your add-ons, your library, your languages and where you got to. CuttleCinema only reads from Nuvio, so nothing there changes.",
+                "This brings over your add-ons, your library, your languages and where you got to. Where you get to here goes back to Nuvio. Nothing else there is changed or deleted.",
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             when {

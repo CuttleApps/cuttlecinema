@@ -26,7 +26,7 @@ class MediaServerTest {
     }
     private val log = ErrorLog(null)
     private val client = AddonClient(OkHttpClient())
-    private val servers = MediaServers(client, log)
+    private val servers = MediaServers(client, log, siloAppsPort = 1)
     private val base = server.url("/").toString().trimEnd('/')
     private fun saved(emby: Boolean = false) = SavedServer(base, "Shed", emby, "u1", "sam", "token", "d", listOf(ServerLibrary("l1", "Films", "movie"), ServerLibrary("l2", "Shows", "series")))
     private fun source(emby: Boolean = false) = ServerSource(saved(emby), client, log)
@@ -46,7 +46,7 @@ class MediaServerTest {
     @Test fun silosOwnAddressIsExplained() {
         answers["/System/Info/Public"] = 200 to "<!doctype html>"
         answers["/api/v2/"] = 404 to """{"type":"https://siloserver.org/docs/api/v2/problems/not_found"}"""
-        // Nothing is beside it here, unless whoever runs this has a server of their own.
+        // Nothing is beside it here.
         assertTrue(problem { servers.find(base) }.message!!.startsWith("That's Silo's own address."))
         answers.remove("/api/v2/")
         assertEquals(Fault.NOT_A_SERVER, problem { servers.find(base) }.fault)
@@ -98,5 +98,24 @@ class MediaServerTest {
         answers["/Users/u1/Items"] = 401 to ""
         val e = problem { source(emby = true).search("quay") }
         assertEquals("Shed wants you to sign in again. Add it again in Sources." to Fault.SIGNED_OUT, e.message to e.fault)
+    }
+
+    @Test fun keepsPlacesWithTheServer() = runBlocking {
+        answers["/UserItems/Resume"] = 200 to """{"Items":[
+            {"Id":"b","Type":"Movie","Name":"Low Water","RunTimeTicks":12000000000,"UserData":{"PlaybackPositionTicks":6000000000,"LastPlayedDate":"2026-12-29T02:41:42.4002687Z"}},
+            {"Id":"e","Type":"Episode","Name":"Moorings","SeriesId":"s","SeriesName":"Quay Street","ParentIndexNumber":1,"IndexNumber":2,"RunTimeTicks":12000000000,"UserData":{"PlaybackPositionTicks":10000000,"LastPlayedDate":"2026-12-28T02:41:42Z"}}]}"""
+        val (film, show) = source().watching()
+        assertEquals(Triple(600_000L, 1_200_000L, 1_798_512_102_400L), Triple(film.positionMs, film.durationMs, film.at))
+        assertEquals(listOf("Quay Street", "1:2", "S1 E2"), listOf(show.title.name, show.episodeKey, show.label))
+        answers["/Sessions/Playing"] = 204 to ""
+        answers["/Items/b/PlaybackInfo"] = 200 to """{"PlaySessionId":"p1"}"""
+        val version = Version("", "", Version.Kind.PLAY, "http://x/?a=1", own = "b/m1")
+        val source = source()
+        assertEquals("http://x/?a=1&playSessionId=p1", source.start(version))
+        source.report(Playback(film.title, null, null, version, 600_000, 1_200_000, true, Playback.Stage.STOPPED))
+        repeat(2) { server.takeRequest() }
+        val sent = server.takeRequest()
+        assertEquals("/Sessions/Playing/Stopped", sent.path)
+        assertTrue("\"PlaySessionId\":\"p1\"" in sent.body.clone().readUtf8() && "\"PositionTicks\":6000000000" in sent.body.readUtf8())
     }
 }

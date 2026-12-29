@@ -19,6 +19,7 @@ enum class Step(val words: String) {
     SUBTITLES("getting subtitles"),
     PLAYING("playing a stream"),
     TORRENT("playing a torrent"),
+    PROGRESS("syncing where you got to"),
     ACCOUNT("syncing with Nuvio"),
     SKIPS("getting the times of intros and credits"),
 }
