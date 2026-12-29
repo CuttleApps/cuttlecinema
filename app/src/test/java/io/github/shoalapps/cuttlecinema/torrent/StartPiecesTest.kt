@@ -19,4 +19,10 @@ class StartPiecesTest {
 
     @Test fun neverPastTheEnd() =
         listOf(0f, 0.001f, 0.999f, 1f).forEach { from -> assertTrue(StartPieces.of(5 * mb, 8 * mb, from).all { it.first >= 0 && it.last < 5 * mb && it.first <= it.last }) }
+
+    @Test fun theStartEndAndPlaceComeFirst() {
+        assertEquals(listOf(0L, 99L), StartPieces.first(100, 0f))
+        assertEquals(listOf(0L, 99L, 50L), StartPieces.first(100, 0.5f))
+        assertEquals(listOf(0L, 99L, 99L), StartPieces.first(100, 1f))
+    }
 }

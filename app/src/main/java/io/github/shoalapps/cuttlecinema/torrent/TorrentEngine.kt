@@ -16,6 +16,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.libtorrent4j.AddTorrentParams
+import org.libtorrent4j.AnnounceEntry
 import org.libtorrent4j.Priority
 import org.libtorrent4j.SessionManager
 import org.libtorrent4j.SessionParams
@@ -30,8 +31,9 @@ import org.libtorrent4j.swig.settings_pack
  * Downloads what's being watched, in the order it's watched, and hands it to the player through an
  * address only this phone can reach. It can also have the start of what's next ready. What it downloads
  * goes in [dir] and is deleted when it stops, and it uploads to other people for no longer than that.
+ * What a torrent holds and who shared it is small, and kept in memory's folder so that opening it again is quicker.
  */
-class TorrentEngine(private val dir: File, private val settings: (SettingsPack) -> Unit = {}) {
+class TorrentEngine(private val dir: File, memory: File, private val settings: (SettingsPack) -> Unit = {}) {
     /** How it's going, for the player to show while waiting. */
     data class Progress(val people: Int, val bytesPerSecond: Long)
 
@@ -65,6 +67,7 @@ class TorrentEngine(private val dir: File, private val settings: (SettingsPack) 
         fun piece(at: Long) = ((offset + at) / torrent.pieceLength).toInt()
     }
 
+    private val memory = TorrentMemory(memory)
     private val turn = Mutex()
     private var session: SessionManager? = null
     @Volatile private var open: Open? = null
@@ -81,20 +84,29 @@ class TorrentEngine(private val dir: File, private val settings: (SettingsPack) 
     /** Gets to know the network that people are found through, which takes a while the first time. */
     suspend fun warmUp() = withContext(Dispatchers.IO) { turn.withLock { if (session == null) session = start() } }
 
-    /** Finds [magnet]'s video and gives the address to play it from. [name] and [index] say which file, when it has several. */
-    suspend fun open(magnet: String, index: Int? = null, name: String? = null): String = withContext(Dispatchers.IO) {
+    /**
+     * Finds [magnet]'s video and gives the address to play it from. [name] and [index] say which file, when it has several.
+     * [from] is how far in it will start, from 0 to 1.
+     */
+    suspend fun open(magnet: String, index: Int? = null, name: String? = null, from: Float = 0f): String = withContext(Dispatchers.IO) {
         turn.withLock {
             val hash = hash(magnet)
             open?.closed = true
             // The start may be here already, or the last episode came in the same torrent.
             val known = listOfNotNull(ready?.torrent, open?.torrent).firstOrNull { it.hash == hash }
             close(known)
+            var found: Torrent? = null
             try {
-                val torrent = known ?: find(magnet, hash)
+                val torrent = known ?: find(magnet, hash).also { found = it }
                 val at = choose(torrent, index, name)
                 fetchOnly(torrent, torrent.pieces(at).toSet())
-                open = Open(torrent, at)
+                val next = Open(torrent, at)
+                // The player asks for these one after the other, but they can all be on their way at once.
+                StartPieces.first(next.size, from).map(next::piece).distinct().forEach { torrent.handle.piecePriority(it, Priority.TOP_PRIORITY) }
+                if (known == null) waitForPeople(torrent)
+                open = next
             } catch (e: Throwable) {
+                known ?: found?.let(::remove)
                 close(null)
                 throw e
             }
@@ -140,21 +152,47 @@ class TorrentEngine(private val dir: File, private val settings: (SettingsPack) 
         val session = session ?: start().also { session = it }
         session.resume()
         val folder = File(dir, UUID.randomUUID().toString()).apply { mkdirs() }
-        session.download(magnet, folder, TorrentFlags.SEQUENTIAL_DOWNLOAD)
+        val known = memory.recall(hash)
+        val link = AddTorrentParams.parseMagnetUri(magnet)
+        if (known != null) session.download(known.info, folder, null, null, known.people + link.peers(), TorrentFlags.SEQUENTIAL_DOWNLOAD)
+        else session.download(magnet, folder, TorrentFlags.SEQUENTIAL_DOWNLOAD)
         var handle: TorrentHandle? = null
         try {
             repeat((FIND_MS / STEP_MS).toInt()) {
-                val found = handle ?: session.find(Sha1Hash.parseHex(hash))?.takeIf { it.isValid }?.also { handle = it; finding = it }
-                if (found?.status()?.hasMetadata() == true) return Torrent(hash, found, folder, found.torrentFile())
+                val found = handle ?: session.find(Sha1Hash.parseHex(hash))?.takeIf { it.isValid }?.also {
+                    handle = it
+                    finding = it
+                    // What's remembered is only what's in it. Where to ask comes with the link, and can change.
+                    if (known != null) link.trackers.forEach { t -> it.addTracker(AnnounceEntry(t)) }
+                }
+                if (found?.status()?.hasMetadata() == true) {
+                    val info = found.torrentFile()
+                    if (known == null) memory.keep(hash, info)
+                    return Torrent(hash, found, folder, info)
+                }
                 delay(STEP_MS)
             }
-            throw SourceException("Nobody is sharing this torrent right now. Try another stream.", Fault.NO_PEOPLE)
+            throw nobody()
         } catch (e: Throwable) {
             handle?.let { h -> runCatching { session.remove(h) } }
             folder.deleteRecursively()
             throw e
         } finally { finding = null }
     }
+
+    /** What's in it can be known from last time with nobody there to send it. */
+    private suspend fun waitForPeople(torrent: Torrent) {
+        finding = torrent.handle
+        try {
+            repeat((FIND_MS / STEP_MS).toInt()) {
+                if (torrent.handle.status().numPeers() > 0) return
+                delay(STEP_MS)
+            }
+        } finally { finding = null }
+        throw nobody()
+    }
+
+    private fun nobody() = SourceException("Nobody is sharing this torrent right now. Try another stream.", Fault.NO_PEOPLE)
 
     private fun choose(torrent: Torrent, index: Int?, name: String?): Int {
         val at = TorrentFiles.choose(torrent.files, index, name)
@@ -183,11 +221,16 @@ class TorrentEngine(private val dir: File, private val settings: (SettingsPack) 
         open = null
         ready = null
         if (keep != null) return
-        session?.pause()
+        session?.let {
+            // Knowing nobody is no use to anyone, and would take the place of a time when it did.
+            if (it.dhtNodes() > 20) runCatching { memory.keepNetwork(it.saveState()) }
+            it.pause()
+        }
         dir.deleteRecursively()
     }
 
     private fun remove(torrent: Torrent) {
+        if (torrent.handle.isValid) runCatching { memory.met(torrent.hash, torrent.handle.peerInfo().map { it.ip() }) }
         runCatching { session?.remove(torrent.handle) }
         // Its own thread may still be closing the file, which doesn't stop it being deleted.
         torrent.folder.deleteRecursively()
@@ -204,10 +247,13 @@ class TorrentEngine(private val dir: File, private val settings: (SettingsPack) 
         // Having the start of what's next looks like being finished. It would hang up on everyone, and
         // not call them back for a minute, just when the rest is wanted.
         pack.setBoolean(settings_pack.bool_types.close_redundant_connections.swigValue(), false)
+        // How often it looks for people to call and things to ask for. Finding someone takes a few of these.
+        pack.setInteger(settings_pack.int_types.tick_interval.swigValue(), 200)
         pack.connectionsLimit(120)
         pack.uploadRateLimit(UPLOAD_LIMIT)
         settings(pack)
-        val params = SessionParams(pack)
+        // Picks up knowing the network it knew last time, instead of being introduced again.
+        val params = memory.network()?.let { runCatching { SessionParams(it).apply { setSettings(pack) } }.getOrNull() } ?: SessionParams(pack)
         // Written to the file before a piece counts as finished. The usual way may not be, and the player would read gaps.
         params.setPosixDiskIO()
         return SessionManager().apply { start(params) }
@@ -284,7 +330,7 @@ class TorrentEngine(private val dir: File, private val settings: (SettingsPack) 
 
     private companion object {
         const val FIND_MS = 60_000L
-        const val STEP_MS = 200L
+        const val STEP_MS = 50L
         const val AHEAD_BYTES = 32L * 1024 * 1024
         const val MIN_START = 8L * 1024 * 1024
         const val MAX_START = 48L * 1024 * 1024

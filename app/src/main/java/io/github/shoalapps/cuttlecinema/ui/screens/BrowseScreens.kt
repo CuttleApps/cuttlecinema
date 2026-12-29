@@ -230,7 +230,7 @@ fun CategoryScreen(row: CategoryRow, onBack: () -> Unit, onTitle: (Title) -> Uni
     LaunchedEffect(list) { list.start() }
     val state = rememberLazyGridState()
     LaunchedEffect(state, list) {
-        snapshotFlow { (state.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= list.titles.size - 9 }
+        snapshotFlow { (state.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0) >= list.titles.size - 9 && !list.loading }
             .collect { if (it && list.titles.isNotEmpty() && list.error == null) list.more() }
     }
     Scaffold(

@@ -70,6 +70,7 @@ fun SettingsScreen(onBack: () -> Unit, onLog: () -> Unit, onNuvio: () -> Unit) {
             settingsGroup("Player") {
                 row { SettingsToggle("Picture-in-picture", "Keep watching in a small window when you leave the app", settings.autoPip, it) { on -> update { s -> s.copy(autoPip = on) } } }
                 row { SettingsToggle("Play in the background", "Carry on with sound only when the app isn't on screen", settings.backgroundPlay, it) { on -> update { s -> s.copy(backgroundPlay = on) } } }
+                row { SettingsToggle("Load before you press play", "On Wi-Fi, gets every title ready as you open its page. When it's off, only ones you're part way through.", settings.torrentsEarly, it) { on -> update { s -> s.copy(torrentsEarly = on) } } }
                 row { SettingsToggle("Play the next episode", "When one ends, with the stream most like it", settings.autoplayNext, it) { on -> update { s -> s.copy(autoplayNext = on) } } }
                 row { SettingsToggle("Swipe for brightness and volume", "In full screen: left side for brightness, right side for volume", settings.swipeGestures, it) { on -> update { s -> s.copy(swipeGestures = on) } } }
                 row {
@@ -93,7 +94,6 @@ fun SettingsScreen(onBack: () -> Unit, onLog: () -> Unit, onNuvio: () -> Unit) {
             settingsGroup("Torrents") {
                 row { SettingsToggle("Play torrents", "Others can see your internet address, and your phone uploads while you watch", settings.torrents, it) { on -> update { s -> s.copy(torrents = on) } } }
                 if (settings.torrents) row { SettingsToggle("Use mobile data for torrents", "Uses a lot of data, both down and up", settings.torrentsOnMobileData, it) { on -> update { s -> s.copy(torrentsOnMobileData = on) } } }
-                if (settings.torrents) row { SettingsToggle("Load before you press play", "Starts on every title you open. When it's off, only on ones you're part way through.", settings.torrentsEarly, it) { on -> update { s -> s.copy(torrentsEarly = on) } } }
             }
             settingsGroup("Help") {
                 row { SettingsLink("Error log", "What went wrong lately, to read or share. Nothing is sent by itself.", it, onClick = onLog) }

@@ -12,4 +12,8 @@ object StartPieces {
         val middle = (size * from.toDouble()).toLong()
         return listOf(0..minOf(HEAD, size - 1), (middle - bytes / 2).coerceAtLeast(0)..minOf(middle + bytes, size - 1), end)
     }
+
+    /** The first things a player reads: the start, the index at the end, and where it's to carry on from. As places in the file. */
+    fun first(size: Long, from: Float): List<Long> =
+        listOf(0L, size - 1) + if (from <= 0f) emptyList() else listOf((size * from.toDouble()).toLong().coerceIn(0, size - 1))
 }

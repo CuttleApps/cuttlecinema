@@ -516,7 +516,7 @@ private fun MiniInfo(vm: PlayerModel, modifier: Modifier) {
 @Composable
 fun VideoSurface(vm: PlayerModel, modifier: Modifier = Modifier) {
     Box(modifier.background(Color.Black).testTag("video-surface"), contentAlignment = Alignment.Center) {
-        if (vm.started) AndroidView(
+        if (vm.started || vm.preparing) AndroidView(
             factory = { ctx -> FrameLayout(ctx).also { vm.player.attach(it) } },
             onRelease = { vm.player.detach(it) },
             modifier = Modifier.fillMaxSize(),
