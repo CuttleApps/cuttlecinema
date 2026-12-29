@@ -51,21 +51,47 @@ class FilmCache(http: OkHttpClient, private val dir: File, private val room: () 
         return address(film)
     }
 
-    /** Fetches the first [bytes] of something, and its end, where many films keep their index. */
-    suspend fun getReady(url: String, headers: Map<String, String>, bytes: Long) {
-        val film = synchronized(this) {
-            if (playing?.isFor(url, headers) == true || !keepable(url) || room() < bytes * 4) return
-            ready?.takeIf { it.isFor(url, headers) } ?: Film(url, headers).also { ready?.close(); ready = it }
+    /** A moment of a film that lasts [lengthMs], as far as that's known. */
+    data class Moment(val ms: Long, val lengthMs: Long?)
+
+    private fun next(url: String, headers: Map<String, String>, bytes: Long): Film? = synchronized(this) {
+        if (playing?.isFor(url, headers) == true || !keepable(url) || room() < bytes * 4) return null
+        val film = ready?.takeIf { it.isFor(url, headers) } ?: Film(url, headers).also { ready?.close(); ready = it }
+        film.most = maxOf(film.most, (bytes / BLOCK).toInt() + 6)
+        film
+    }
+
+    /**
+     * Fetches [bytes] of something from where it will start, which is [from] when that isn't the beginning. Also its
+     * first moment, which says what kind of file it is, and its end, where many films keep their index.
+     */
+    suspend fun getReady(url: String, headers: Map<String, String>, bytes: Long, from: Moment? = null) {
+        val film = next(url, headers, bytes + HEAD + END) ?: return
+        fetching {
+            film.fill(0, if (from == null) bytes else HEAD)
+            if (film.size > END) film.fill(film.size - END, film.size)
+            if (from != null) film.place(from)?.let { film.fill(it, it + bytes) }
         }
-        film.most = maxOf(film.most, ((bytes + END) / BLOCK).toInt() + 3)
-        withContext(Dispatchers.IO) {
-            try {
-                film.fill(0, bytes)
-                if (film.size > bytes) film.fill(maxOf(bytes, film.size - END), film.size)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: IOException) { /* Playing it says what's wrong. */ }
-        }
+    }
+
+    /** Where to read what's next from while it isn't playing yet. Up to [bytes] of it are kept. */
+    fun readFrom(url: String, headers: Map<String, String>, bytes: Long): String? = next(url, headers, bytes)?.let { address(it) + QUIET }
+
+    /** Fetches [bytes] of what's playing from [from] on, where it's about to jump to. */
+    suspend fun getPart(from: Moment, bytes: Long) {
+        val film = playing ?: return
+        fetching { film.place(from)?.let { film.add(it, it + bytes) } }
+    }
+
+    /** Fetches what comes before the place where it started to play, unless that's more than [most]. */
+    suspend fun getBefore(most: Long) {
+        val film = playing ?: return
+        val to = film.started
+        if (to in 1..most) fetching { film.add(0, to) }
+    }
+
+    private suspend fun fetching(work: suspend () -> Unit) = withContext(Dispatchers.IO) {
+        try { work() } catch (e: CancellationException) { throw e } catch (e: IOException) { /* Playing it says what's wrong. */ }
     }
 
     /** What's playing has been closed. The next one stays. */
@@ -113,6 +139,8 @@ class FilmCache(http: OkHttpClient, private val dir: File, private val room: () 
         @Volatile var wanted = false
         /** -1 until the server has said. */
         @Volatile var size = -1L
+        /** Where the player last began to read on and on. */
+        @Volatile var started = 0L
         /** Left by the last reader, for the next to carry on with. */
         private var parked: Source? = null
 
@@ -210,7 +238,7 @@ class FilmCache(http: OkHttpClient, private val dir: File, private val room: () 
         fun begin(at: Long) { if (size < 0) synchronized(slots) { if (size < 0) park(ask(at)) } }
 
         /** Passes on everything from [from] up to [to], from here or from the server. */
-        fun pass(from: Long, to: Long, check: () -> Unit = {}, give: (ByteArray, Int) -> Unit) {
+        fun pass(from: Long, to: Long, check: () -> Unit = {}, /** Leaves the player's own connection alone. */ apart: Boolean = false, give: (ByteArray, Int) -> Unit) {
             val bytes = ByteArray(64 * 1024)
             var at = from
             var source: Source? = null
@@ -221,7 +249,7 @@ class FilmCache(http: OkHttpClient, private val dir: File, private val room: () 
                     if (closed) throw IOException("Closed")
                     var n = read(at, bytes)
                     if (n == 0) try {
-                        val now = source?.takeIf { it.at == at } ?: run { source?.close(); source = null; (unpark(at) ?: ask(at)).also { source = it } }
+                        val now = source?.takeIf { it.at == at } ?: run { source?.close(); source = null; ((if (apart) null else unpark(at)) ?: ask(at)).also { source = it } }
                         n = now.stream.read(bytes)
                         if (n < 0) throw IOException("It ended early")
                         write(at, bytes, n)
@@ -242,13 +270,31 @@ class FilmCache(http: OkHttpClient, private val dir: File, private val room: () 
                     give(bytes, n)
                     at += n
                 }
-            } finally { source?.let(::park) }
+            } finally { if (apart) source?.close() else source?.let(::park) }
         }
 
         suspend fun fill(from: Long, to: Long) {
             begin(from)
             val job = coroutineContext
             pass(from, minOf(to, size), check = { job.ensureActive(); if (wanted) throw IOException("It's being played") }) { _, _ -> }
+        }
+
+        /** The same for a part of what's playing. */
+        suspend fun add(from: Long, to: Long) {
+            val job = coroutineContext
+            if (size > 0) pass(from, minOf(to, size), check = { job.ensureActive() }, apart = true) { _, _ -> }
+        }
+
+        /** Where [moment] is in the file. */
+        suspend fun place(moment: Moment): Long? {
+            if (size <= 0) return null
+            val job = coroutineContext
+            // Mostly here already, as the player reads the same.
+            return FilmIndex.place(moment.ms, moment.lengthMs, size) { at, count ->
+                val out = java.io.ByteArrayOutputStream()
+                pass(at, minOf(at + count, size), check = { job.ensureActive() }, apart = true) { bytes, n -> out.write(bytes, 0, n) }
+                out.toByteArray()
+            }
         }
     }
 
@@ -271,7 +317,9 @@ class FilmCache(http: OkHttpClient, private val dir: File, private val room: () 
         val out = socket.getOutputStream()
         fun say(status: String, vararg fields: String) =
             out.write((listOf("HTTP/1.1 $status", *fields, "Connection: close").joinToString("\r\n") + "\r\n\r\n").toByteArray())
-        val name = first.getOrElse(1) { "" }.removePrefix("/$secret/")
+        val path = first.getOrElse(1) { "" }
+        val quiet = path.endsWith(QUIET)
+        val name = path.removePrefix("/$secret/").removeSuffix(QUIET)
         val film = listOfNotNull(playing, ready).firstOrNull { it.id == name }
         if (first[0] !in setOf("GET", "HEAD") || film == null) return say("404 Not Found", "Content-Length: 0")
         val asked = headers.firstOrNull { it.startsWith("range:", true) }?.substringAfter('=')?.trim()
@@ -286,25 +334,35 @@ class FilmCache(http: OkHttpClient, private val dir: File, private val room: () 
         val to = asked?.substringAfter('-')?.toLongOrNull()?.plus(1)?.coerceIn(from + 1, size) ?: size
         val about = arrayOf("Content-Type: application/octet-stream", "Accept-Ranges: bytes", "Content-Length: ${to - from}")
         if (asked == null) say("200 OK", *about) else say("206 Partial Content", "Content-Range: bytes $from-${to - 1}/$size", *about)
-        if (first[0] == "GET") film.pass(from, to) { bytes, n -> out.write(bytes, 0, n) }
+        if (first[0] != "GET") return
+        var sent = 0L
+        film.pass(from, to, apart = quiet) { bytes, n ->
+            out.write(bytes, 0, n)
+            sent += n
+            // Less than this is only a look at the file's index.
+            if (!quiet && sent > END && sent - n <= END) film.started = from
+        }
     }
 
     init { dir.listFiles()?.forEach { it.delete() } }
 
-    private companion object {
+    companion object {
+        /** Added to the address by a reader that isn't the player. */
+        const val QUIET = "/quiet"
         /** A folder that isn't there has no room, as far as Java is concerned. */
-        fun roomIn(dir: File): Long { dir.mkdirs(); return dir.usableSpace }
+        private fun roomIn(dir: File): Long { dir.mkdirs(); return dir.usableSpace }
 
-        const val BLOCK = 512L * 1024
-        const val MOST = 384L * 1024 * 1024
+        private const val HEAD = 1024L * 1024
+        private const val BLOCK = 512L * 1024
+        private const val MOST = 384L * 1024 * 1024
         /** With less than this it would hardly have what mpv goes back to. */
-        const val LEAST = 128L * 1024 * 1024
-        const val END = 1024L * 1024
+        private const val LEAST = 128L * 1024 * 1024
+        private const val END = 1024L * 1024
         /** No film is this small, but a list of pieces is. */
-        const val SMALL = 512L * 1024
-        const val PARKED_NS = 15_000_000_000L
-        val WAITS_MS = longArrayOf(250, 500, 1_000, 2_000, 4_000, 4_000)
-        val LISTS = listOf(".m3u8", ".m3u", ".mpd", ".ism/manifest")
-        val UNKEPT = listOf("mpegurl", "dash+xml", "text/", "json")
+        private const val SMALL = 512L * 1024
+        private const val PARKED_NS = 15_000_000_000L
+        private val WAITS_MS = longArrayOf(250, 500, 1_000, 2_000, 4_000, 4_000)
+        private val LISTS = listOf(".m3u8", ".m3u", ".mpd", ".ism/manifest")
+        private val UNKEPT = listOf("mpegurl", "dash+xml", "text/", "json")
     }
 }

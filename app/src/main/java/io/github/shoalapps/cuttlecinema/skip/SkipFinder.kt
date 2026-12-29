@@ -16,7 +16,13 @@ data class Part(val skip: Skip, val seen: Boolean?)
 /** What to read the sound from. */
 data class SoundSource(val url: String, val headers: Map<String, String>, val track: Int?)
 
+/** What a file says about itself. */
+data class FileFacts(val durationMs: Long, val chapters: List<Chapters.Chapter>)
+
 interface SoundReader {
+    /** Opens it only to see how long it is and what chapters it has. */
+    suspend fun look(from: SoundSource): FileFacts? = null
+
     /** Hands over the sound from [startMs] to [endMs] as [SoundPrints] takes it, faster than it plays. False when it stopped short. */
     suspend fun read(from: SoundSource, startMs: Long, endMs: Long, hold: () -> Boolean, take: suspend (ShortArray, Int) -> Unit): Boolean
 }
@@ -48,6 +54,27 @@ class SkipFinder(private val scope: CoroutineScope, private val records: SoundRe
     private var chapters: List<Skip> = emptyList()
     private val heard = mutableMapOf<Skip.Kind, Mark>()
     private val seen = mutableMapOf<Skip.Kind, Boolean>()
+    /** All that can be found out about its opening is known. */
+    @Volatile var openingDone = false; private set
+
+    /**
+     * Goes through the opening of an episode that isn't playing yet, so that it's known by the time it does.
+     * What it finds is kept in the records.
+     */
+    suspend fun study(id: EpisodeId, source: SoundSource, timed: List<Skip>, hold: () -> Boolean) {
+        val facts = reader.look(source) ?: return
+        times(timed)
+        start(id, object : NowPlaying {
+            override val ready = true
+            override val moving = false
+            override val positionMs = 0L
+            override val durationMs = facts.durationMs
+            override val chapters = facts.chapters
+            override val sound = source
+            override val spare get() = !hold()
+        })
+        try { while (!openingDone) delay(tickMs) } finally { stop() }
+    }
 
     /** Times from people who know this episode. Null while they're being asked. */
     fun times(list: List<Skip>?) { timed = list; tell() }
@@ -55,6 +82,7 @@ class SkipFinder(private val scope: CoroutineScope, private val records: SoundRe
     fun stop() {
         job?.cancel()
         job = null
+        openingDone = false
         timed = emptyList()
         chapters = emptyList()
         heard.clear()
@@ -65,6 +93,7 @@ class SkipFinder(private val scope: CoroutineScope, private val records: SoundRe
     /** [id] is null for what has no other episodes to compare it with. */
     fun start(id: EpisodeId?, now: NowPlaying) {
         job?.cancel()
+        openingDone = false
         chapters = emptyList()
         heard.clear()
         seen.clear()
@@ -74,7 +103,7 @@ class SkipFinder(private val scope: CoroutineScope, private val records: SoundRe
             val length = now.durationMs
             chapters = Chapters.skips(now.chapters, length)
             tell()
-            if (id == null) return@launch
+            if (id == null) { openingDone = true; return@launch }
             val all = records.of(id.show)
             val before = all.firstOrNull { it.episode == id.episode && kotlin.math.abs(it.durationMs - length) < 2_000 }
             val others = all.filterNot { it.episode == id.episode }
@@ -82,6 +111,7 @@ class SkipFinder(private val scope: CoroutineScope, private val records: SoundRe
             launch { episode.follow() }
             withTimeoutOrNull(TIMES_MS) { while (timed == null) delay(50) }
             episode.listen(Skip.Kind.INTRO)
+            openingDone = true
             // The end is only read once it's getting near. Most of it wouldn't be here yet, and it may never be watched.
             while (now.positionMs < length - endOf(length) - NEAR_MS) delay(tickMs)
             episode.listen(Skip.Kind.CREDITS)

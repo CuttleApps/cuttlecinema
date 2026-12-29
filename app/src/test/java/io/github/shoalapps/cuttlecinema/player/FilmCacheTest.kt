@@ -107,5 +107,23 @@ class FilmCacheTest {
         assertEquals(url("a.mkv"), cache.play(url("a.mkv"), key))
     }
 
+    @Test fun theNextOneCanStartFurtherIn() = runBlocking {
+        cache.getReady(url("b.mkv"), key, 1L * MB, FilmCache.Moment(50_000, 60_000))
+        // Its first moment, its end, and nothing in between: a guess at the place leaves room before it, which here is everything.
+        assertEquals("/b.mkv 0-", asked.first())
+        val address = cache.play(url("b.mkv"), key)
+        assertEquals(address + FilmCache.QUIET, address + "/quiet")
+        assertArrayEquals(film.copyOfRange(0, MB), get(address + FilmCache.QUIET, 0, MB))
+    }
+
+    @Test fun whatWasLeftOutComesAfterwards() = runBlocking {
+        val address = cache.play(url("a.mkv"), key)
+        get(address, 4 * MB)
+        cache.getBefore(5L * MB)
+        assertEquals(listOf("/a.mkv ${4 * MB}-", "/a.mkv 0-"), asked)
+        assertArrayEquals(film, get(address, 0))
+        assertEquals(2, asked.size)
+    }
+
     private companion object { const val MB = 1024 * 1024 }
 }

@@ -447,6 +447,32 @@ class WatchTest {
         compose.waitUntil(30_000) { player.episode?.number == 2 && player.playing?.name == "Episode two" && player.firstFrame }
     }
 
+    /** With every intro skipped, one at the start is never loaded first, and is still there to go back to. */
+    @Test fun anEpisodeStartsAfterItsIntro() {
+        addBoth()
+        instrumentation.runOnMainSync { AppGraph.store.updateSettings { it.copy(intros = 2) } }
+        try {
+            compose.onNodeWithTag("shelves").performScrollToNode(hasText("New shows"))
+            waitFor("Harbour Lights")
+            compose.onNodeWithText("Harbour Lights").performClick()
+            waitFor("Episode one")
+            // Known before it's played, as it is when the episode before has just been on.
+            kotlinx.coroutines.runBlocking { AppGraph.skipTimes.find("imdb_id=tt0000009&season=1&episode=1", "series") }
+            val places = java.util.concurrent.CopyOnWriteArrayList<Long>()
+            val watcher = kotlin.concurrent.thread { runCatching { while (true) { if (player.isPlaying && player.firstFrame) places += player.positionMs; Thread.sleep(50) } } }
+            instrumentation.runOnMainSync { player.playFirst() }
+            val said = runCatching { compose.waitUntil(30_000) { player.skipped != null } }.isSuccess
+            watcher.interrupt()
+            assertTrue("at ${player.positionMs}, $places, " + player.player.describePicture(), said && places.first() >= 19_000)
+            compose.onNodeWithTag("unskip").performClick()
+            compose.waitUntil(10_000) { player.positionMs in 1_000..8_000 && !player.buffering }
+            compose.waitUntil(10_000) { player.positionMs in 4_000..15_000 }
+            assertEquals(null, player.error)
+        } finally {
+            instrumentation.runOnMainSync { player.close(); AppGraph.store.updateSettings { it.copy(intros = 1) } }
+        }
+    }
+
     @Test fun theLogoAndEpisodeShowAndTheSmallWindowPlaysOn() {
         addBoth()
         compose.onNodeWithTag("shelves").performScrollToNode(hasText("New shows"))

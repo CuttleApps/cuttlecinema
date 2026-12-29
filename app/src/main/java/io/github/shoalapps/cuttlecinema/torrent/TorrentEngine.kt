@@ -126,6 +126,7 @@ class TorrentEngine(private val dir: File, memory: File, private val settings: (
             try {
                 val torrent = now?.torrent?.takeIf { it.hash == hash } ?: ready?.torrent?.takeIf { it.hash == hash } ?: find(magnet, hash)
                 val next = Open(torrent, choose(torrent, index, name))
+                ready?.closed = true
                 ready?.torrent?.let { if (it !== torrent && it !== now?.torrent) remove(it) }
                 next.wanted = StartPieces.of(next.size, startBytes(next.size), from).flatMap { next.piece(it.first)..next.piece(it.last) }.toSet()
                 if (torrent === now?.torrent) next.wanted.forEach { if (it !in torrent.pieces(now.index)) torrent.handle.piecePriority(it, Priority.LOW) }
@@ -134,6 +135,12 @@ class TorrentEngine(private val dir: File, memory: File, private val settings: (
                 true
             } catch (e: SourceException) { false }
         }
+    }
+
+    /** Where to read what [prepare] has got ready from, before it plays. Null when there's nothing. */
+    fun readFrom(): String? {
+        val server = server ?: return null
+        return if (ready == null) null else "http://127.0.0.1:${server.localPort}/$secret$NEXT"
     }
 
     /** How much of what [prepare] asked for is here, from 0 to 1. */
@@ -217,6 +224,7 @@ class TorrentEngine(private val dir: File, memory: File, private val settings: (
     /** Lets go of everything but [keep]. */
     private fun close(keep: Torrent?) {
         open?.closed = true
+        ready?.closed = true
         listOfNotNull(open?.torrent, ready?.torrent).distinct().forEach { if (it !== keep) remove(it) }
         open = null
         ready = null
@@ -276,7 +284,8 @@ class TorrentEngine(private val dir: File, memory: File, private val settings: (
         val first = input.readLine()?.split(' ') ?: return
         val headers = generateSequence { input.readLine()?.takeIf { it.isNotEmpty() } }.take(100).toList()
         val out = socket.getOutputStream()
-        val video = open
+        val next = first.getOrNull(1)?.endsWith(NEXT) == true
+        val video = if (next) ready else open
         if (first.size < 2 || first[0] !in setOf("GET", "HEAD") || !first[1].startsWith("/$secret/") || video == null) {
             out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
             return
@@ -290,11 +299,11 @@ class TorrentEngine(private val dir: File, memory: File, private val settings: (
         val status = if (asked == null) "200 OK" else "206 Partial Content\r\nContent-Range: bytes ${range.first}-${range.last}/${video.size}"
         out.write("HTTP/1.1 $status\r\nContent-Type: application/octet-stream\r\nAccept-Ranges: bytes\r\nContent-Length: ${range.last - range.first + 1}\r\nConnection: close\r\n\r\n".toByteArray())
         if (first[0] == "HEAD") return
-        send(video, range, socket, quiet = first[1].endsWith(QUIET))
+        send(video, range, socket, quiet = next || first[1].endsWith(QUIET), wants = next)
     }
 
     /** [quiet] takes what's there as it comes, without a say in what to fetch first. */
-    private fun send(video: Open, range: LongRange, socket: Socket, quiet: Boolean) {
+    private fun send(video: Open, range: LongRange, socket: Socket, quiet: Boolean, /** Asks for the pieces it comes to, after everything the player wants. */ wants: Boolean = false) {
         val out = socket.getOutputStream()
         val request = if (quiet) -1 else synchronized(video) { ++video.latest }
         if (!quiet) video.handle.clearPieceDeadlines()
@@ -311,6 +320,10 @@ class TorrentEngine(private val dir: File, memory: File, private val settings: (
                 if (video.latest == request) while (asked < minOf(piece + ahead, last)) {
                     asked++
                     if (!video.handle.havePiece(asked)) video.handle.setPieceDeadline(asked, (asked - piece) * 200)
+                }
+                if (wants) while (asked < minOf(piece + ahead, last)) {
+                    asked++
+                    if (!video.closed && !video.handle.havePiece(asked) && video.handle.piecePriority(asked) == Priority.IGNORE) video.handle.piecePriority(asked, Priority.LOW)
                 }
                 while (!video.closed && !video.handle.havePiece(piece)) Thread.sleep(40)
                 if (video.closed) return
@@ -332,6 +345,7 @@ class TorrentEngine(private val dir: File, memory: File, private val settings: (
     companion object {
         /** Added to the address by a reader that isn't the player. */
         const val QUIET = "/quiet"
+        private const val NEXT = "/next"
         private const val FIND_MS = 60_000L
         private const val STEP_MS = 50L
         private const val AHEAD_BYTES = 32L * 1024 * 1024

@@ -37,7 +37,9 @@ import io.github.shoalapps.cuttlecinema.data.TrackPick
 import io.github.shoalapps.cuttlecinema.data.Version
 import io.github.shoalapps.cuttlecinema.data.Watching
 import io.github.shoalapps.cuttlecinema.skip.EpisodeId
+import io.github.shoalapps.cuttlecinema.skip.Foresight
 import io.github.shoalapps.cuttlecinema.skip.NowPlaying
+import io.github.shoalapps.cuttlecinema.skip.Opening
 import io.github.shoalapps.cuttlecinema.skip.Part
 import io.github.shoalapps.cuttlecinema.skip.SkipFinder
 import io.github.shoalapps.cuttlecinema.skip.SoundRecords
@@ -61,7 +63,7 @@ import okhttp3.OkHttpClient
 
 /** What's open in the player sheet: the title, its episodes and versions, and the playback itself. */
 class PlayerModel(
-    context: Context, private val scope: CoroutineScope, private val store: Store, private val log: ErrorLog, private val skipTimes: SkipTimes, sounds: SoundRecords,
+    context: Context, private val scope: CoroutineScope, private val store: Store, private val log: ErrorLog, private val skipTimes: SkipTimes, private val sounds: SoundRecords,
     private val sync: WatchSync, private val kept: Kept, private val http: OkHttpClient, startTorrents: () -> TorrentEngine,
 ) : MpvEngine.Events {
     // ---------------- The sheet, as in CuttleTube ----------------
@@ -229,7 +231,7 @@ class PlayerModel(
             try {
                 // Or it could stop this one instead of the last.
                 stopping?.join()
-                val address = torrents.open(version.url, version.fileIndex, version.filename, if (at > 0) resume?.fraction ?: 0f else 0f)
+                val address = torrents.open(version.url, version.fileIndex, version.filename, if (at > 0) resume?.fraction ?: fraction(openingNow()) else 0f)
                 findingTorrent = false
                 player.play(address, emptyMap(), at, wishes(), start = !Casting.on)
             } catch (e: CancellationException) {
@@ -266,6 +268,8 @@ class PlayerModel(
         /** Some addresses only work for a few hours. */
         val fresh get() = SystemClock.elapsedRealtime() - found < FRESH_MS
         var fetching = false
+        /** Where it will start, when what it opens with is to be skipped. */
+        var opening: Opening? = null
     }
     private var next: Next? = null
     private var nextFor: String? = null
@@ -317,17 +321,126 @@ class PlayerModel(
         }
     }
 
+    // ---------------- Starting after an intro ----------------
+    /** What was found out about how the episode with this key begins. */
+    private var foreseen: Pair<String, Opening?>? = null
+    private var foreseeJob: Job? = null
+    /** The episode people's times are being asked for. */
+    private var asking: String? = null
+    /** Where what's being got ready was opened at. */
+    private var earlyAt: Long? = null
+    /** What was left out by starting after it, until that has been said. */
+    private var jumped: Opening? = null
+    private val nextFinder by lazy { SkipFinder(scope, sounds, soundReader) {} }
+
+    private fun idOf(title: Title, episode: Episode?): EpisodeId? = episode?.takeIf { episodes.size > 1 }?.let {
+        // Every cut of a show goes by the show's number here, as they share their openings.
+        val names = listOfNotNull(title.imdb ?: title.linkedImdb) + title.refs.map { r -> "${r.source}|${r.id}" }
+        EpisodeId(names, "${title.refs.first().id}|${it.key}", it.season ?: 0)
+    }
+
+    private fun keyOf(title: Title, episode: Episode) = "${title.key}|${episode.key}"
+
+    /** [ask] also asks for shared times, which is only done for what's played or about to be. */
+    private suspend fun openingOf(title: Title, episode: Episode, ask: Boolean): Opening? {
+        val settings = store.settings.value
+        if (!settings.skipButtons || settings.introsNow == 0) return null
+        val id = idOf(title, episode) ?: return null
+        val timed = if (ask) skipTimes.question(title, episode)?.let { skipTimes.find(it, title.type) }.orEmpty() else emptyList()
+        return Foresight.opening(sounds.of(id.show), id, timed, always = settings.introsNow == 2)
+    }
+
+    /** Looks up how the open episode begins while its streams are being found. */
+    private fun foresee(ask: Boolean) {
+        val title = title ?: return
+        val episode = episode ?: return
+        val key = keyOf(title, episode)
+        if (foreseen?.let { it.first == key && it.second != null } == true) return
+        // This is called again as more is found out about the title, which is no reason to start over.
+        if (foreseeJob?.isActive == true && asking == key) return
+        foreseeJob?.cancel()
+        asking = key.takeIf { ask }
+        foreseeJob = scope.launch { foreseen = key to openingOf(title, episode, ask) }
+    }
+
+    /** Null for what doesn't start at its beginning anyway. */
+    private fun openingNow(): Opening? {
+        val settings = store.settings.value
+        if (!settings.skipButtons || settings.introsNow == 0) return null
+        val key = keyOf(title ?: return null, episode ?: return null)
+        return foreseen?.takeIf { it.first == key }?.second?.takeIf { resume == null }
+    }
+
+    /** Whether going through the sound of [next]'s opening would tell more. */
+    private suspend fun worthStudying(id: EpisodeId): Boolean {
+        val settings = store.settings.value
+        if (!settings.skipButtons || settings.introsNow == 0 || !settings.listenForIntros || network.isActiveNetworkMetered) return false
+        return sounds.of(id.show).let { Foresight.comparable(it, id) && !Foresight.studied(it, id) }
+    }
+
+    /** This episode's opening is over, so it can count as one that has been on. */
+    private fun pastOpening() = finder.openingDone && positionMs > (parts.firstOrNull { it.skip.kind == Skip.Kind.INTRO }?.skip?.endMs ?: 0) + 5_000
+
+    /** Has what comes after each part that can be skipped here before it's skipped, and then what was left out at the start. */
+    private suspend fun fetchAroundSkips() {
+        val done = mutableSetOf<Long>()
+        while (scope.isActive) {
+            delay(1_000)
+            if (playing?.torrent != false || onTv || !isPlaying || !firstFrame || network.isActiveNetworkMetered || !now.spare) continue
+            val end = parts.firstNotNullOfOrNull { p -> p.skip.endMs?.takeIf { it > positionMs && it < durationMs - 10_000 && it !in done } }
+            if (end != null) {
+                done += end
+                films.getPart(FilmCache.Moment(end, durationMs), PART_BYTES)
+            } else if (leftOut) {
+                leftOut = false
+                films.getBefore(BEFORE_BYTES)
+            }
+        }
+    }
+    private var leftOut = false
+    private var aroundJob: Job? = null
+
     private fun fetchNext(next: Next, nearEnd: Boolean) {
         val pick = next.pick
+        val title = title ?: return
+        val episode = nextEpisode ?: return
+        val id = idOf(title, episode)
         if (pick.torrent) {
             if (!nearEnd || playing?.torrent != true || wrongNetwork() || !store.settings.value.autoplayNext) return
             next.fetching = true
-            nextJob = scope.launch { torrents.prepare(pick.url, pick.fileIndex, pick.filename) }
+            nextJob = scope.launch {
+                next.opening = openingOf(title, episode, ask = true)
+                torrents.prepare(pick.url, pick.fileIndex, pick.filename, fraction(next.opening))
+                if (next.opening != null || id == null || !worthStudying(id)) return@launch
+                study(next, title, episode, id, torrents.readFrom() ?: return@launch, emptyMap())
+                if (next.opening != null) torrents.prepare(pick.url, pick.fileIndex, pick.filename, fraction(next.opening))
+            }
         } else if (pick.own == null) {
             // A media server gives the address out when something starts, so there's nothing to fetch before.
             next.fetching = true
-            nextJob = scope.launch { films.getReady(pick.url, pick.headers, START_BYTES) }
+            nextJob = scope.launch {
+                val length = durationMs
+                next.opening = openingOf(title, episode, ask = true)
+                if (next.opening == null && id != null && worthStudying(id)) {
+                    // It can only be known again once this one has been on.
+                    if (!nearEnd && !pastOpening()) { next.fetching = false; return@launch }
+                    films.readFrom(pick.url, pick.headers, STUDY_BYTES)?.let { study(next, title, episode, id, it, pick.headers) }
+                }
+                films.getReady(pick.url, pick.headers, START_BYTES, next.opening?.let { FilmCache.Moment(it.endMs, it.lengthMs ?: length) })
+            }
         }
+    }
+
+    private suspend fun study(next: Next, title: Title, episode: Episode, id: EpisodeId, url: String, headers: Map<String, String>) {
+        val timed = skipTimes.question(title, episode)?.let { skipTimes.find(it, title.type) }.orEmpty()
+        withTimeoutOrNull(STUDY_MS) { nextFinder.study(id, SoundSource(url, headers, null), timed) { !now.spare } }
+        next.opening = openingOf(title, episode, ask = true)
+    }
+
+    /** How far into it an opening ends. Episodes of a show are about as long as each other. */
+    private fun fraction(opening: Opening?): Float {
+        val length = opening?.lengthMs ?: durationMs
+        return if (opening == null || length <= 0) 0f else (opening.endMs.toFloat() / length).coerceIn(0f, 1f)
     }
 
     // ---------------- Getting this one ready ----------------
@@ -352,7 +465,7 @@ class PlayerModel(
         earlyJob = scope.launch {
             delay(EARLY_MS)
             if (!pick.torrent) return@launch openEarly(pick)
-            val from = resume?.fraction ?: 0f
+            val from = resume?.fraction ?: fraction(openingNow())
             stopping?.join()
             if (playing != null) return@launch
             try { torrents.prepare(pick.url, pick.fileIndex, pick.filename, from) } catch (e: CancellationException) { throw e } catch (e: Throwable) { /* Playing it says what's wrong. */ }
@@ -369,8 +482,13 @@ class PlayerModel(
     private suspend fun openEarly(pick: Version) {
         if (playing != null) return
         preparing = true
+        earlyAt = null
         // On a phone it can't run on, playing it says so.
-        runCatching { player.prepare(films.play(pick.url, pick.headers), pick.headers, resume?.positionMs ?: 0, wishes()) }.onFailure { preparing = false; return }
+        foreseeJob?.join()
+        if (playing != null) { preparing = false; return }
+        val at = resume?.positionMs ?: openingNow()?.endMs ?: 0
+        earlyAt = at
+        runCatching { player.prepare(films.play(pick.url, pick.headers), pick.headers, at, wishes()) }.onFailure { preparing = false; return }
         soundPicked = false
         subtitlesPicked = false
         withTimeoutOrNull(KEEP_READY_SECONDS * 1_000L) { pickLikeLastTime(); awaitCancellation() }
@@ -431,7 +549,8 @@ class PlayerModel(
     private var skipQuestion: String? = null
     private var timesJob: Job? = null
     private var autoSkipper: Job? = null
-    private val finder = SkipFinder(scope, sounds, PhoneSoundReader(context)) { parts = it }
+    private val soundReader = PhoneSoundReader(context)
+    private val finder = SkipFinder(scope, sounds, soundReader) { parts = it }
     /** What can be skipped right now. */
     val skip: Skip? get() = part?.skip
     private val part: Part? get() = if (firstFrame && !opening && store.settings.value.skipButtons) parts.firstOrNull { it.skip.covers(positionMs) } else null
@@ -464,7 +583,9 @@ class PlayerModel(
             val torrent = playing?.torrent == true
             // A torrent is on the phone already. Anything else would be downloaded twice.
             if (!store.settings.value.listenForIntros || (!torrent && network.isActiveNetworkMetered)) return null
-            return SoundSource(if (torrent) url + TorrentEngine.QUIET else url, headers, tracks.firstOrNull { it.kind == Track.Kind.AUDIO && it.selected && !it.external }?.id)
+            // An address on this phone, from either of them, has a way to read without getting in the player's way.
+            val quiet = if (torrent) TorrentEngine.QUIET else if (url != sent?.first) FilmCache.QUIET else ""
+            return SoundSource(url + quiet, headers, tracks.firstOrNull { it.kind == Track.Kind.AUDIO && it.selected && !it.external }?.id)
         }
     }
 
@@ -474,13 +595,24 @@ class PlayerModel(
         autoSkipper?.cancel()
         skipped = null
         if (!store.settings.value.skipButtons) return finder.stop()
-        // Every cut of a show goes by the show's number here, as they share their openings.
-        val names = listOfNotNull(title.imdb ?: title.linkedImdb) + title.refs.map { "${it.source}|${it.id}" }
-        val id = episode?.takeIf { episodes.size > 1 }?.let { EpisodeId(names, "${title.refs.first().id}|${it.key}", it.season ?: 0) }
-        finder.start(id, now)
+        finder.start(idOf(title, episode), now)
+        aroundJob?.cancel()
+        aroundJob = scope.launch { fetchAroundSkips() }
         autoSkipper = scope.launch {
             // Each one once, so going back to an intro plays it.
             val done = mutableSetOf<Skip.Kind>()
+            jumped?.let { opening ->
+                jumped = null
+                done += opening.parts.map { it.kind }
+                while (!firstFrame || opening.lengthMs != null && durationMs <= 0) delay(100)
+                // Learnt from another cut of it, so where it began is anyone's guess.
+                if (opening.lengthMs != null && kotlin.math.abs(opening.lengthMs - durationMs) > 2_000) { done.clear(); leftOut = false; goTo(0, exact = true) }
+                else {
+                    skipped = opening.parts.last()
+                    delay(BACK_MS)
+                    skipped = null
+                }
+            }
             while (isActive) {
                 delay(300)
                 val part = part ?: continue
@@ -513,6 +645,9 @@ class PlayerModel(
 
     private fun clearSkips() {
         autoSkipper?.cancel()
+        aroundJob?.cancel()
+        jumped = null
+        leftOut = false
         timesJob?.cancel()
         skipQuestion = null
         skipped = null
@@ -607,7 +742,11 @@ class PlayerModel(
         stopPlayback(keepTorrent = ready?.pick?.torrent == true)
         clearVersions()
         episodeKey = next.key
-        if (ready != null) { versions = ready.versions; picked = ready.pick }
+        if (ready != null) {
+            versions = ready.versions
+            picked = ready.pick
+            title?.let { foreseen = keyOf(it, next) to ready.opening }
+        }
         findVersions()
     }
 
@@ -724,6 +863,7 @@ class PlayerModel(
                 getThisReady()
             }
         }
+        foresee(ask = false)
         findSkips()
         if (versions.isEmpty() && !loadingPage) log.failed(null, Step.VERSIONS, title.type, Fault.NO_ADDON)
         playIfWaiting()
@@ -773,6 +913,7 @@ class PlayerModel(
     fun playFirst() {
         playWhenFound = true
         likeOver = false
+        foresee(ask = true)
         likeJob?.cancel()
         if (like != null) likeJob = scope.launch { delay(LIKE_MS); likeOver = true; playIfWaiting() }
         playIfWaiting()
@@ -783,7 +924,11 @@ class PlayerModel(
         if (next.torrent && !store.settings.value.torrentNoticeRead) { playWhenFound = false; torrentAsk = next; return }
         val title = title ?: return
         // Changing version part way through carries on from the same place.
-        val at = if (playing != null && positionMs > 0 && !finished) positionMs else resume?.positionMs ?: 0
+        var at = if (playing != null && positionMs > 0 && !finished) positionMs else resume?.positionMs ?: 0
+        var opening = if (at == 0L && playing == null) openingNow() else null
+        // Opened already, and not worth opening again somewhere else.
+        if (preparing && next == early && at == 0L) earlyAt?.takeIf { it != opening?.endMs }?.let { opening = null; at = it }
+        opening?.let { at = it.endMs }
         savePosition()
         tellStopped()
         finished = false
@@ -808,6 +953,8 @@ class PlayerModel(
             else -> playWeb(next.url, next.headers, at)
         }
         // Only now, or it would still see the last one.
+        jumped = opening
+        leftOut = opening != null
         watchSkips()
         subtitleJob?.cancel()
         loadJob?.cancel()
@@ -1061,6 +1208,16 @@ private const val SPARE_MS = 15_000L
 
 /** How much of the next episode is fetched ahead of time: about half a minute of a good copy. */
 private const val START_BYTES = 24L * 1024 * 1024
+
+/** The most that's kept of the next episode while its opening is looked for. All of it is of use once it plays. */
+private const val STUDY_BYTES = 192L * 1024 * 1024
+private const val STUDY_MS = 10 * 60_000L
+
+/** What's fetched from the end of an intro on, before it's skipped. */
+private const val PART_BYTES = 16L * 1024 * 1024
+
+/** An intro that was left out is fetched afterwards, unless it's larger than this. */
+private const val BEFORE_BYTES = 160L * 1024 * 1024
 
 private const val FRESH_MS = 2 * 60 * 60_000L
 
