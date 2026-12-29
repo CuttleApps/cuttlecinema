@@ -208,7 +208,7 @@ private fun LazyListScope.choices(vm: PlayerModel, onEpisode: () -> Unit) {
 /** One source's versions under its name, with its own progress and its own problems. */
 private fun LazyListScope.sourceVersions(vm: PlayerModel, entry: SourceVersions) {
     val key = entry.source.key
-    val usable = entry.versions.filter { it.kind != Version.Kind.UNSUPPORTED }
+    val usable = entry.versions.filter(vm::usable)
     val unsupported = entry.versions.size - usable.size
     item(key = "h$key") {
         Row(Modifier.fillMaxWidth().height(40.dp).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -223,14 +223,15 @@ private fun LazyListScope.sourceVersions(vm: PlayerModel, entry: SourceVersions)
         TextButton(onClick = { vm.retry(entry) }, modifier = Modifier.padding(horizontal = 4.dp)) { Text("Try again") }
     } else if (entry.versions.isEmpty()) item(key = "n$key") { Note("Has no streams for this.") }
     if (unsupported > 0) item(key = "u$key") {
-        val torrents = entry.versions.count { it.kind == Version.Kind.UNSUPPORTED && it.torrent }
+        val torrents = entry.versions.count { it.torrent && !vm.usable(it) }
         val others = unsupported - torrents
         val what = listOfNotNull(
             if (torrents == 1) "1 torrent" else if (torrents > 1) "$torrents torrents" else null,
             if (others == 1) "1 of another kind" else if (others > 1) "$others of other kinds" else null,
         ).joinToString(" and ")
         // Said outright when it's all there is, or the source looks broken.
-        Note(if (usable.isEmpty()) "This source works, but it only sent $what, which CuttleCinema can't play." else "Also $what, which CuttleCinema can't play.")
+        if (torrents > 0 && !vm.torrentsOn) Note("$what. Torrents are turned off in Settings.")
+        else Note(if (usable.isEmpty()) "This source works, but it only sent $what, which CuttleCinema can't play." else "Also $what, which CuttleCinema can't play.")
     }
 }
 
@@ -261,6 +262,7 @@ private fun VersionRow(version: Version, from: String, playing: Boolean, onPlay:
             )
             Column(Modifier.padding(start = 14.dp)) {
                 Text(version.name.ifEmpty { from }.replace('\n', ' '), localise = false, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (version.torrent) Text("Torrent", style = MaterialTheme.typography.labelMedium, color = if (playing) LocalContentColor.current else MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 2.dp))
                 val detail = version.detail
                 if (detail.isNotEmpty()) Text(detail, localise = false, style = MaterialTheme.typography.bodySmall, color = if (playing) LocalContentColor.current else MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 6, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
             }

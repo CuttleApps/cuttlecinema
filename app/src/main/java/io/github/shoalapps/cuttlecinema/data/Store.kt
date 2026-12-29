@@ -16,6 +16,10 @@ data class Settings(
     val backgroundPlay: Boolean = false,
     val swipeGestures: Boolean = false,
     val doubleTapSeconds: Int = 10,
+    val torrents: Boolean = true,
+    val torrentsOnMobileData: Boolean = false,
+    /** Has read what playing a torrent means. */
+    val torrentNoticeRead: Boolean = false,
 )
 
 /** A source as it's kept. [kind] is here for the kinds still to come. */

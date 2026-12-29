@@ -71,8 +71,12 @@ class AddonParserTest {
         assertTrue(m.answers("stream", "series", "tt1:1:1"))
     }
 
-    @Test fun tellsTorrentsFromOtherThingsItCannotPlay() {
+    @Test fun readsTorrents() {
         val v = AddonParser.versions("""{"streams":[{"infoHash":"00"},{"url":"magnet:?xt=urn:btih:00"},{"nzbUrl":"https://n"}]}""")
         assertEquals(listOf(true, true, false), v.map { it.torrent })
+        assertTrue(v.all { it.kind == Version.Kind.UNSUPPORTED })
+        val hash = "0123456789abcdef0123456789abcdef01234567"
+        val good = AddonParser.versions("""{"streams":[{"infoHash":"$hash","fileIdx":3,"sources":["tracker:udp://t.example:80"],"behaviorHints":{"filename":"E3.mkv"}}]}""").single()
+        assertEquals(Version("", "", Version.Kind.PLAY, "magnet:?xt=urn:btih:$hash&tr=udp%3A%2F%2Ft.example%3A80", filename = "E3.mkv", torrent = true, fileIndex = 3), good)
     }
 }

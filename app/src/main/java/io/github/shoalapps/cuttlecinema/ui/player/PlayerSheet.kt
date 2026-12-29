@@ -524,6 +524,15 @@ fun VideoSurface(vm: PlayerModel, modifier: Modifier = Modifier) {
         AnimatedVisibility(!vm.firstFrame, enter = fadeIn(), exit = fadeOut()) {
             AsyncImage(vm.artwork, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         }
+        // A torrent can take a while to start, so it says how it's doing.
+        vm.torrentStatus?.takeIf { vm.buffering && vm.error == null }?.let { status ->
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                if (maxWidth >= 220.dp) Text(
+                    status, color = Color.White, style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center,
+                    modifier = Modifier.align(Alignment.Center).padding(top = 112.dp).background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(50)).padding(horizontal = 12.dp, vertical = 4.dp),
+                )
+            }
+        }
         // Errors sit on the video, where you're looking, with what you can do about them.
         vm.error?.let { message ->
             BoxWithConstraints(Modifier.fillMaxSize()) {

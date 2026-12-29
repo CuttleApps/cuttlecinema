@@ -63,6 +63,7 @@ import io.github.shoalapps.cuttlecinema.player.PlayerModel
 import io.github.shoalapps.cuttlecinema.ui.components.LocalBottomPadding
 import io.github.shoalapps.cuttlecinema.ui.components.isWideScreen
 import io.github.shoalapps.cuttlecinema.ui.player.PlayerSheet
+import io.github.shoalapps.cuttlecinema.ui.player.TorrentNotice
 import io.github.shoalapps.cuttlecinema.ui.player.VideoSurface
 import io.github.shoalapps.cuttlecinema.ui.screens.SourceScreen
 import io.github.shoalapps.cuttlecinema.ui.screens.SourcesScreen
@@ -202,6 +203,7 @@ fun AppRoot(vm: PlayerModel, inPip: Boolean, addonLink: String?, onLinkTaken: ()
         }
 
         if (vm.sheetVisible && !inPip) PlayerSheet(vm, bottomBarVisible = showBar && !useRail, startInset = if (useRail) 96.dp else 0.dp)
+        TorrentNotice(vm)
 
         // Picture-in-picture: just the video, on black.
         if (inPip) Box(Modifier.fillMaxSize().background(Color.Black)) { VideoSurface(vm, Modifier.fillMaxSize()) }

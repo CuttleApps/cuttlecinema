@@ -16,6 +16,7 @@ enum class Step(val words: String) {
     VERSIONS("getting streams"),
     SUBTITLES("getting subtitles"),
     PLAYING("playing a stream"),
+    TORRENT("playing a torrent"),
 }
 
 /** Why it went wrong. */
@@ -33,9 +34,11 @@ enum class Fault(val words: String) {
     NOT_AN_ADDON("it answered, but not as an add-on"),
     PLUGIN("it's a Nuvio plugin, not an add-on"),
     NOTHING_SENT("it had nothing"),
-    ONLY_TORRENTS("it only had torrents"),
+    BROKEN_TORRENTS("its torrent links were broken"),
     NOTHING_PLAYABLE("it had nothing the app can play"),
     NO_ADDON("no add-on set up gives streams for this"),
+    NO_PEOPLE("nobody was sharing it"),
+    NO_SPACE("there wasn't enough free space"),
     PLAYER("the player couldn't open it"),
     UNEXPECTED("a fault in the app"),
 }

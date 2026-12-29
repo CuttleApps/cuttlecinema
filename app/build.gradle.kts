@@ -104,6 +104,11 @@ dependencies {
     implementation("dev.jdtech.mpv:libmpv:1.1.0")
     implementation("androidx.media3:media3-session:1.11.1")
 
+    // Torrents. Each processor type's native code is its own library.
+    val torrents = "2.1.0-39"
+    implementation("org.libtorrent4j:libtorrent4j:$torrents")
+    listOf("arm64", "arm", "x86_64", "x86").forEach { implementation("org.libtorrent4j:libtorrent4j-android-$it:$torrents") }
+
     // Networking, images, JSON
     implementation("com.squareup.okhttp3:okhttp:4.12.1")
     implementation("io.coil-kt.coil3:coil-compose:3.6.3")

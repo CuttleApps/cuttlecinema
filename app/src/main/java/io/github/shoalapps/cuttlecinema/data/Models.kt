@@ -69,6 +69,8 @@ data class Version(
     val videoSize: Long? = null,
     /** Shared between people rather than sent from a site. */
     val torrent: Boolean = false,
+    /** Which of a torrent's files it is, when the add-on says. */
+    val fileIndex: Int? = null,
 ) {
     enum class Kind { PLAY, OPEN, UNSUPPORTED }
 }

@@ -16,7 +16,11 @@ up to date, or download `CuttleCinema.apk` from the [latest release](../../relea
 - Carries on where you left off, whichever source you used
 - Plays with [mpv](https://mpv.io), with background play, a mini player, speed control, and a choice of sound and subtitles
 
-It doesn't play torrents. It doesn't run Nuvio plugins either: they're code from other people, where an add-on only
+A source can give torrents too. While one plays, other people can see your internet address and your phone sends them
+parts of it. The app says so before the first one, keeps to Wi-Fi unless you allow mobile data, and deletes what it
+downloaded when you close the video. You can turn torrents off in Settings.
+
+It doesn't run Nuvio plugins: they're code from other people, where an add-on only
 answers questions over the web.
 
 An add-on sees what you look up and play with it. Its link can contain your own keys, so the app leaves links out of
