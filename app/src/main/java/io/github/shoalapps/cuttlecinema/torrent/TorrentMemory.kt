@@ -1,5 +1,6 @@
 package io.github.shoalapps.cuttlecinema.torrent
 
+import io.github.shoalapps.cuttlecinema.data.replaces
 import java.io.File
 import org.libtorrent4j.AddTorrentParams
 import org.libtorrent4j.TcpEndpoint
@@ -48,7 +49,7 @@ internal class TorrentMemory(private val dir: File) {
         dir.mkdirs()
         val part = File(dir, file.name + ".part")
         part.writeBytes(bytes)
-        check(part.renameTo(file))
+        check(part.replaces(file))
     }
 
     private fun endpoint(address: String): TcpEndpoint? {
