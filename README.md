@@ -1,10 +1,10 @@
 # CuttleCinema
 
 CuttleCinema is an app for films and shows from sources you add yourself, for Android and for computers. It comes with nothing to watch built in.
-It's one of the [Cuttle Apps](https://shoalapps.github.io), and shares its layout and Material You style with
-[CuttleTube](https://github.com/ShoalApps/cuttletube).
+It's one of the [Cuttle Apps](https://cuttleapps.github.io), and shares its layout and Material You style with
+[CuttleTube](https://github.com/CuttleApps/cuttletube).
 
-It's at an early stage, so expect rough edges. Install it with [Cuttle Apps](https://github.com/ShoalApps/cuttleapps), which keeps it
+It's at an early stage, so expect rough edges. Install it with [Cuttle Apps](https://github.com/CuttleApps/cuttleapps), which keeps it
 up to date, or download `CuttleCinema.apk` from the [latest release](../../releases/latest). You need Android 8 or newer.
 
 ## On a computer
@@ -63,13 +63,14 @@ most of `player`) is the phone app's code, compiled a second time. So that code 
 `./gradlew :desktop:run`. [`desktop/packaging`](desktop/packaging) puts mpv inside the packages.
 
 Everything that can offer films and shows is a [`Source`](app/src/main/java/io/github/shoalapps/cuttlecinema/data/Source.kt):
-it has categories, search, details and versions. `AddonSource` is the only one so far. Another kind of source needs its own
+it has categories, search, details and versions. `AddonSource` is for add-ons and `ServerSource` for media servers. Another kind of source needs its own
 `Source`, somewhere to add it in the Sources tab, and storage in `Store`. The rest of the app doesn't need to know.
 
 ### Releases
 
 Every push to `main` builds the app, signs it with the key all Cuttle apps share and publishes it as `build-<n>`. Without the signing
-secrets, the workflow only builds and tests. `tools/set-signing-key.sh` sets them.
+secrets, the workflow only builds and tests. Put what's worth telling people at the top of `ci/whats-new.json`: new entries there
+become the release's notes, which the website shows too. Without any, the notes are the commit titles. `tools/set-signing-key.sh` sets them.
 
 ### Why mpv
 
@@ -80,9 +81,8 @@ app, which comes to about 15 MB on most phones.
 ## Next
 
 1. A test of BBC iPlayer
-2. Jellyfin, Emby and Silo
-3. Trakt, with comments under the description
-4. Plex, playlists and network shares
+2. Trakt, with comments under the description
+3. Plex, playlists and network shares
 
 ## AI disclosure
 

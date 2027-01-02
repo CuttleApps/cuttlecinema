@@ -1,0 +1,8 @@
+[
+  {"title": "CuttleCinema for computers", "body": "An early version for Linux, Windows and Macs with Apple processors, with the same sources as on your phone."},
+  {"title": "Nuvio syncs by itself", "body": "Whenever you come back to the app, every few minutes while it's open and every few hours while it's closed. You can turn that off on the Nuvio page in Settings."},
+  {"title": "Episodes start after the intro", "body": "When an intro at the start would be skipped, it isn't loaded first. Watch intro still takes you back to it."},
+  {"title": "A better small window", "body": "It takes the shape of the film and has its own buttons. The player also shows the show's logo and which episode is on."},
+  {"title": "Less waiting", "body": "Tap an episode to play it. The next one is got ready early, and changing sound or subtitles no longer downloads the film again."},
+  {"title": "Play on a TV", "body": "With Google Cast or AirPlay, on the same Wi-Fi."}
+]

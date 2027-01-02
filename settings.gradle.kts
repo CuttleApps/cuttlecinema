@@ -11,9 +11,9 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
-        // The shared library is on the organisation's website, whose address changes if the
-        // organisation is renamed. Builds on GitHub look there first, then at the original address.
-        listOfNotNull(System.getenv("GITHUB_REPOSITORY_OWNER")?.lowercase(), "shoalapps").distinct().forEach { owner ->
+        // The shared library is on the organisation's website, whose address changes when the
+        // organisation is renamed. Builds on GitHub look at their own first.
+        listOfNotNull(System.getenv("GITHUB_REPOSITORY_OWNER")?.lowercase(), "cuttleapps").distinct().forEach { owner ->
             maven("https://$owner.github.io/shoal-common/") {
                 content { includeGroup("io.github.shoalapps.common") }
             }

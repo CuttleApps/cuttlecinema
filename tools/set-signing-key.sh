@@ -3,7 +3,7 @@
 # release workflow and starts a release. Give it a file or folder to look in, or it looks everywhere.
 # Nothing is shown or saved. The key only goes to GitHub, as encrypted repository secrets.
 set -euo pipefail
-repo=ShoalApps/cuttlecinema
+repo=CuttleApps/cuttlecinema
 # RELEASE_CERT_SHA256 in Cuttle Apps' Catalog.kt
 wanted=2BA3700D9C8733489CF865E962E0DAD438C00C62DA9B4A89B44ACB4E6325ACF4
 command -v keytool >/dev/null || . "$HOME/.local/share/android-dev/env.sh"

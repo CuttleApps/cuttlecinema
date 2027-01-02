@@ -130,7 +130,7 @@ fun SettingsScreen(onBack: () -> Unit, onLog: () -> Unit, onNuvio: () -> Unit) {
                 row { SettingsLink("Error log", "What went wrong lately, to read or share. Nothing is sent by itself.", it, onClick = onLog) }
             }
             settingsGroup("About") {
-                row { SettingsLink("Version ${BuildConfig.VERSION_NAME}", "One of the Cuttle Apps", it) { openExternal(context, "https://shoalapps.github.io") } }
+                row { SettingsLink("Version ${BuildConfig.VERSION_NAME}", "One of the Cuttle Apps", it) { openExternal(context, "https://cuttleapps.github.io") } }
                 row { SettingsLink("Player: mpv and FFmpeg", "Free software under the GNU GPL, as is this app", it) { openExternal(context, "https://github.com/jarnedemeulemeester/libmpv-android") } }
                 row { SettingsLink("Skip times: IntroDB", "Timed by the people who use it, and free for everyone", it) { openExternal(context, "https://introdb.app") } }
                 row { SettingsLink("Torrents: libtorrent", "Free software under the BSD and MIT licences", it) { openExternal(context, "https://github.com/aldenml/libtorrent4j") } }
