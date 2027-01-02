@@ -59,8 +59,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           previous=$(gh release list --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName // ""')
-          git log --no-merges --format='- %s' ${previous:+$previous..}HEAD | head -20 > notes.md
-          [ -s notes.md ] || echo "- Rebuilt with no changes" > notes.md
+          python3 ci/release_notes.py "$previous" notes.md
           mkdir dist
           for apk in app/build/outputs/apk/release/app-*-release.apk; do
             type=$(basename "$apk" -release.apk)
