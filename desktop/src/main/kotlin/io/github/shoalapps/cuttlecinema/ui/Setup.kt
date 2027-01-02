@@ -369,7 +369,7 @@ fun SettingsPage(onNuvio: () -> Unit, onLog: () -> Unit) {
         Group("Torrents") { Toggle("Play torrents", "Others can see your internet address, and your computer uploads while you watch", s.torrents) { on -> update { it.copy(torrents = on) } } }
         Group("Help") { Link("Error log", "What went wrong lately, to read or copy. Nothing is sent by itself.", onLog) }
         Group("About") {
-            Link("Version $Version", "One of the Cuttle Apps") { openInBrowser("https://shoalapps.github.io") }
+            Link("Version $Version", "One of the Cuttle Apps") { openInBrowser("https://cuttleapps.github.io") }
             Link("Player: mpv and FFmpeg", "Free software under the GNU GPL, as is this app") { openInBrowser("https://mpv.io") }
             Link("Skip times: IntroDB", "Timed by the people who use it, and free for everyone") { openInBrowser("https://introdb.app") }
             Link("Torrents: libtorrent", "Free software under the BSD and MIT licences") { openInBrowser("https://github.com/aldenml/libtorrent4j") }
